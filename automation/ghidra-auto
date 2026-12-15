@@ -1,0 +1,347 @@
+#!/usr/bin/env bash
+# ghidra-auto - import a binary into a hash-keyed Ghidra project, pre-analyze it,
+# and open the project (or run fully headless).
+#
+# Part of the rev-automation toolkit. Config: ~/.config/rev-automation/config.env
+# (copy automation/config.example.env). Run `ghidra-auto --help` for options.
+
+set -euo pipefail
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: ghidra-auto [options] <binary>
+       ghidra-auto --open <project-name-or-dir>
+       ghidra-auto --list
+
+Imports <binary> into a project keyed by its SHA-256, pre-analyzes it with
+Ghidra headless, then opens the project in Ghidra. Re-running on the same
+binary reuses the existing project. Extensionless CTF files are fine.
+
+Options:
+  --decompile        Also export decompiled.c, functions.txt, strings.txt
+  --out DIR          Artifact output directory (implies --decompile)
+  --headless         Do not open the Ghidra GUI; import/analyze/decompile only
+  --no-analyze       Import without auto-analysis (skip decompile)
+  --fresh            Recreate the project for this binary (deletes only this hash's project)
+  --dry-run          Print the planned Ghidra commands without running them
+  --open TARGET      Open an existing project by name substring or project directory
+  --list             List known projects
+  --ghidra-home DIR  Override GHIDRA_HOME for this run
+  -h, --help         Show this help
+
+Environment/config (see ~/.config/rev-automation/config.env):
+  GHIDRA_HOME, GHIDRA_PROJECTS_DIR, GHIDRA_MAXMEM
+
+Examples:
+  ghidra-auto ./challenge
+  ghidra-auto --decompile ./challenge
+  ghidra-auto --headless --fresh ./libapp.so
+  ghidra-decompile ./challenge                 # headless export wrapper
+  ghidra-auto --open libapp                    # reopen a recent project
+EOF
+}
+
+MODE_GUI=1
+DO_ANALYZE=1
+DO_DECOMPILE=0
+FRESH=0
+DRY_RUN=0
+OUT_DIR=""
+OPEN_TARGET=""
+LIST_ONLY=0
+BINARY=""
+EXTRA_ARG=""
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --headless) MODE_GUI=0; shift ;;
+    --decompile) DO_DECOMPILE=1; shift ;;
+    --out) [[ $# -ge 2 ]] || rev_die "--out needs a directory"; OUT_DIR="$2"; DO_DECOMPILE=1; shift 2 ;;
+    --no-analyze) DO_ANALYZE=0; shift ;;
+    --fresh) FRESH=1; shift ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --open) [[ $# -ge 2 ]] || rev_die "--open needs a project name or directory"; OPEN_TARGET="$2"; shift 2 ;;
+    --list) LIST_ONLY=1; shift ;;
+    --ghidra-home) [[ $# -ge 2 ]] || rev_die "--ghidra-home needs a directory"; GHIDRA_HOME="$2"; shift 2 ;;
+    --)
+      shift
+      for arg in "$@"; do
+        if [[ -z "$BINARY" ]]; then BINARY="$arg"; else EXTRA_ARG="$arg"; fi
+      done
+      break
+      ;;
+    -*) rev_die "unknown option: $1 (try --help)" ;;
+    *)
+      if [[ -z "$BINARY" ]]; then BINARY="$1"; else EXTRA_ARG="$1"; fi
+      shift
+      ;;
+  esac
+done
+
+if [[ -n "$EXTRA_ARG" ]]; then
+  rev_die "unexpected extra argument: $EXTRA_ARG (pass one binary; use --help)"
+fi
+
+ANALYZE="$GHIDRA_HOME/support/analyzeHeadless"
+GHIDRA_RUN="$GHIDRA_HOME/ghidraRun"
+SCRIPTS_DIR="$SCRIPT_DIR/ghidra_scripts"
+PROJECTS_DIR_ABS="$(rev_abs "$GHIDRA_PROJECTS_DIR")"
+
+require_ghidra() {
+  [[ -x "$ANALYZE" ]] || rev_die "Ghidra analyzeHeadless not found at $ANALYZE (set GHIDRA_HOME in $REV_CONFIG_FILE)"
+  [[ -x "$GHIDRA_RUN" ]] || rev_die "Ghidra ghidraRun not found at $GHIDRA_RUN (set GHIDRA_HOME in $REV_CONFIG_FILE)"
+}
+
+open_gui() {
+  local gpr="$1" pdir="$2" meta="$3"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    echo "[dry-run] MAXMEM=$GHIDRA_MAXMEM $GHIDRA_RUN $gpr"
+    return 0
+  fi
+  rev_ok "Opening Ghidra project: $gpr"
+  # ghidraRun backgrounds itself; redirect its noisy launcher output.
+  ( MAXMEM="$GHIDRA_MAXMEM" nohup "$GHIDRA_RUN" "$gpr" >/dev/null 2>&1 & )
+  if [[ -f "$meta" ]]; then
+    python3 - "$meta" <<'PY' >/dev/null 2>&1 || true
+import json, sys, time
+p = sys.argv[1]
+try:
+    d = json.load(open(p))
+    d["last_opened"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    json.dump(d, open(p, "w"), indent=2)
+except Exception:
+    pass
+PY
+  fi
+  rev_info "Ghidra is starting in the background. The binary is already imported and analyzed."
+  rev_info "If the project manager opens without CodeBrowser, double-click the program in the project tree."
+}
+
+write_metadata() {
+  local meta="$1" bin="$2" sha="$3" pdir="$4" gpr="$5" pname="$6" prog="$7" analyzed="$8" artifacts="$9"
+  python3 - "$meta" "$bin" "$sha" "$pdir" "$gpr" "$pname" "$prog" "$analyzed" "$artifacts" <<'PY'
+import json, sys, time
+meta, binary, sha, pdir, gpr, pname, prog, analyzed, artifacts = sys.argv[1:10]
+now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+try:
+    old = json.load(open(meta))
+except Exception:
+    old = {}
+data = {
+    "binary": binary,
+    "sha256": sha,
+    "project_dir": pdir,
+    "project_file": gpr,
+    "project_name": pname,
+    "program_name": prog,
+    "analyzed": str(analyzed).lower() in ("1", "true"),
+    "artifacts_dir": artifacts or None,
+    "imported_at": old.get("imported_at", now),
+    "last_opened": old.get("last_opened", now),
+}
+json.dump(data, open(meta, "w"), indent=2)
+PY
+}
+
+meta_get() {
+  # meta_get FILE KEY
+  python3 - "$1" "$2" <<'PY' 2>/dev/null || true
+import json, sys
+try:
+    v = json.load(open(sys.argv[1])).get(sys.argv[2], "")
+    if v is True:
+        v = "1"
+    elif v is False:
+        v = "0"
+    print("" if v is None else v)
+except Exception:
+    pass
+PY
+}
+
+if [[ "$LIST_ONLY" == 1 ]]; then
+  [[ -d "$PROJECTS_DIR_ABS" ]] || { rev_info "No projects yet in $PROJECTS_DIR_ABS"; exit 0; }
+  found=0
+  for meta in "$PROJECTS_DIR_ABS"/*/metadata.json; do
+    [[ -f "$meta" ]] || continue
+    found=1
+    python3 - "$meta" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+print(f"{d.get('project_name','?'):<48} {d.get('binary','?')}  analyzed={d.get('analyzed')}  opened={d.get('last_opened','-')}")
+PY
+  done
+  [[ "$found" == 1 ]] || rev_info "No projects yet in $PROJECTS_DIR_ABS"
+  exit 0
+fi
+
+if [[ -n "$OPEN_TARGET" ]]; then
+  require_ghidra
+  target_abs="$(rev_abs "$OPEN_TARGET")"
+  if [[ -d "$target_abs" && -f "$target_abs/metadata.json" ]]; then
+    gpr="$(meta_get "$target_abs/metadata.json" project_file)"
+    [[ -f "$gpr" ]] || gpr="$(find "$target_abs" -maxdepth 1 -name '*.gpr' | head -1)"
+    [[ -f "$gpr" ]] || rev_die "no .gpr file found in $target_abs"
+    open_gui "$gpr" "$target_abs" "$target_abs/metadata.json"
+    exit 0
+  fi
+  matches=()
+  while IFS= read -r line; do matches+=("$line"); done < <(find "$PROJECTS_DIR_ABS" -mindepth 1 -maxdepth 1 -type d -name "*${OPEN_TARGET}*" 2>/dev/null | sort)
+  if [[ ${#matches[@]} -eq 0 ]]; then
+    rev_die "no project matching '$OPEN_TARGET' under $PROJECTS_DIR_ABS (try: ghidra-auto --list)"
+  elif [[ ${#matches[@]} -gt 1 ]]; then
+    printf 'Multiple projects match %s:\n' "$OPEN_TARGET" >&2
+    printf '  %s\n' "${matches[@]}" >&2
+    rev_die "use a more specific name or pass the project directory"
+  fi
+  pdir="${matches[0]}"
+  gpr="$(find "$pdir" -maxdepth 1 -name '*.gpr' | head -1)"
+  [[ -f "$gpr" ]] || rev_die "project directory has no .gpr: $pdir"
+  open_gui "$gpr" "$pdir" "$pdir/metadata.json"
+  exit 0
+fi
+
+[[ -n "$BINARY" ]] || { usage; exit 1; }
+[[ -f "$BINARY" ]] || rev_die "not a file: $BINARY"
+require_ghidra
+rev_require_cmd python3
+
+BIN_ABS="$(rev_abs "$BINARY")"
+BIN_BASE="$(basename "$BIN_ABS")"
+SHA_FULL="$(sha256sum "$BIN_ABS" | awk '{print $1}')"
+SHA12="${SHA_FULL:0:12}"
+CLEAN_BASE="$(rev_sanitize "$BIN_BASE" | cut -c1-48)"
+[[ -n "$CLEAN_BASE" ]] || CLEAN_BASE="binary"
+PROJECT_NAME="${CLEAN_BASE}_${SHA12}"
+PROJ_DIR="$PROJECTS_DIR_ABS/$PROJECT_NAME"
+GPR_FILE="$PROJ_DIR/$PROJECT_NAME.gpr"
+META_FILE="$PROJ_DIR/metadata.json"
+PROGRAM_NAME="$BIN_BASE"
+ARTIFACT_DIR="${OUT_DIR:-$PROJ_DIR/artifacts}"
+ARTIFACT_DIR="$(rev_abs "$ARTIFACT_DIR")"
+
+# Safety: never operate outside the configured projects directory.
+case "$PROJ_DIR" in
+  "$PROJECTS_DIR_ABS"/*) ;;
+  *) rev_die "refusing to use project path outside $PROJECTS_DIR_ABS: $PROJ_DIR" ;;
+esac
+
+exists=0
+if [[ -f "$GPR_FILE" && -f "$META_FILE" ]]; then
+  exists=1
+  old_sha="$(meta_get "$META_FILE" sha256)"
+  if [[ "$old_sha" != "$SHA_FULL" ]]; then
+    if [[ "$FRESH" == 1 ]]; then
+      rev_warn "Existing project has a different hash; recreating: $PROJ_DIR"
+    else
+      rev_die "project exists with a different SHA-256 ($old_sha); use --fresh to recreate: $PROJ_DIR"
+    fi
+  fi
+fi
+
+if [[ "$FRESH" == 1 && -e "$PROJ_DIR" ]]; then
+  rev_info "Removing existing project for fresh import: $PROJ_DIR"
+  if [[ "$DRY_RUN" == 1 ]]; then
+    echo "[dry-run] rm -rf -- $PROJ_DIR"
+  else
+    rm -rf -- "$PROJ_DIR"
+  fi
+  exists=0
+elif [[ "$FRESH" == 1 ]]; then
+  exists=0
+fi
+
+export_script_args=(-scriptPath "$SCRIPTS_DIR" -postScript ExportRevArtifacts.py "$ARTIFACT_DIR")
+
+if [[ "$exists" == 0 ]]; then
+  [[ ! -e "$PROJ_DIR" ]] || [[ "$DRY_RUN" == 1 && "$FRESH" == 1 ]] || rev_die "project directory already exists without a complete metadata/project pair: $PROJ_DIR (use --fresh or remove it)"
+  rev_info "New project: $PROJECT_NAME"
+  rev_info "Binary: $BIN_ABS"
+  rev_info "SHA-256: $SHA_FULL"
+  rev_info "Project dir: $PROJ_DIR"
+  import_args=(-import "$BIN_ABS")
+  if [[ "$DO_ANALYZE" == 0 ]]; then
+    import_args+=(-noanalysis)
+  fi
+  cmd=(env "MAXMEM=$GHIDRA_MAXMEM" "$ANALYZE" "$PROJ_DIR" "$PROJECT_NAME" "${import_args[@]}" -log "$PROJ_DIR/import.log" -scriptlog "$PROJ_DIR/script.log")
+  if [[ "$DO_DECOMPILE" == 1 ]]; then
+    if [[ "$DO_ANALYZE" == 0 ]]; then
+      rev_die "--decompile needs analysis; remove --no-analyze"
+    fi
+    cmd+=("${export_script_args[@]}")
+  fi
+  if [[ "$DRY_RUN" == 1 ]]; then
+    printf '[dry-run] '
+    printf '%q ' "${cmd[@]}"
+    printf '\n'
+    if [[ "$MODE_GUI" == 1 ]]; then
+      echo "[dry-run] MAXMEM=$GHIDRA_MAXMEM $GHIDRA_RUN $GPR_FILE"
+    fi
+    exit 0
+  fi
+  mkdir -p "$PROJ_DIR"
+  if [[ "$DO_ANALYZE" == 1 ]]; then
+    rev_info "Importing and analyzing with Ghidra headless (first run for a binary can take a while)..."
+  else
+    rev_info "Importing without auto-analysis..."
+  fi
+  if ! "${cmd[@]}" >"$PROJ_DIR/import.out" 2>&1; then
+    rev_warn "Ghidra headless failed. Last log lines:"
+    tail -n 25 "$PROJ_DIR/import.out" >&2 || true
+    rev_die "import failed; full log: $PROJ_DIR/import.out"
+  fi
+  [[ -f "$GPR_FILE" ]] || { tail -n 25 "$PROJ_DIR/import.out" >&2 || true; rev_die "Ghidra did not create $GPR_FILE"; }
+  analyzed_flag="$DO_ANALYZE"
+  art_value=""
+  if [[ "$DO_DECOMPILE" == 1 ]]; then
+    if [[ -f "$ARTIFACT_DIR/decompiled.c" ]]; then
+      art_value="$ARTIFACT_DIR"
+      rev_ok "Decompiled artifacts: $ARTIFACT_DIR"
+      rev_info "  decompiled.c: $(wc -l < "$ARTIFACT_DIR/decompiled.c" | tr -d ' ') lines, functions.txt: $(wc -l < "$ARTIFACT_DIR/functions.txt" | tr -d ' ') lines"
+    else
+      rev_warn "Analysis finished but decompiled.c was not produced. Last log lines:"
+      tail -n 20 "$PROJ_DIR/import.out" >&2 || true
+      rev_die "decompile export failed; see $PROJ_DIR/import.out"
+    fi
+  fi
+  write_metadata "$META_FILE" "$BIN_ABS" "$SHA_FULL" "$PROJ_DIR" "$GPR_FILE" "$PROJECT_NAME" "$PROGRAM_NAME" "$analyzed_flag" "$art_value"
+  rev_ok "Project ready: $GPR_FILE"
+else
+  rev_info "Reusing existing project: $GPR_FILE"
+  if [[ "$DO_DECOMPILE" == 1 ]]; then
+    analyzed_old="$(meta_get "$META_FILE" analyzed)"
+    if [[ "$analyzed_old" != "True" && "$analyzed_old" != "true" && "$analyzed_old" != "1" ]]; then
+      rev_warn "Existing project was imported without analysis; rebuilding fresh for decompilation is recommended (use --fresh)."
+    fi
+    cmd=(env "MAXMEM=$GHIDRA_MAXMEM" "$ANALYZE" "$PROJ_DIR" "$PROJECT_NAME" -process "$(meta_get "$META_FILE" program_name)" -noanalysis -log "$PROJ_DIR/export.log" -scriptlog "$PROJ_DIR/script.log" "${export_script_args[@]}")
+    if [[ "$DRY_RUN" == 1 ]]; then
+      printf '[dry-run] '
+      printf '%q ' "${cmd[@]}"
+      printf '\n'
+      exit 0
+    fi
+    mkdir -p "$ARTIFACT_DIR"
+    rev_info "Exporting decompiled code, function list and strings from the existing project..."
+    if ! "${cmd[@]}" >"$PROJ_DIR/export.out" 2>&1; then
+      rev_warn "Ghidra export failed. Last log lines:"
+      tail -n 25 "$PROJ_DIR/export.out" >&2 || true
+      rev_die "export failed; full log: $PROJ_DIR/export.out"
+    fi
+    [[ -f "$ARTIFACT_DIR/decompiled.c" ]] || { tail -n 25 "$PROJ_DIR/export.out" >&2 || true; rev_die "export finished but $ARTIFACT_DIR/decompiled.c is missing"; }
+    rev_ok "Decompiled artifacts: $ARTIFACT_DIR"
+    rev_info "  decompiled.c: $(wc -l < "$ARTIFACT_DIR/decompiled.c" | tr -d ' ') lines, functions.txt: $(wc -l < "$ARTIFACT_DIR/functions.txt" | tr -d ' ') lines"
+    write_metadata "$META_FILE" "$BIN_ABS" "$SHA_FULL" "$PROJ_DIR" "$GPR_FILE" "$PROJECT_NAME" "$(meta_get "$META_FILE" program_name)" "$(meta_get "$META_FILE" analyzed)" "$ARTIFACT_DIR"
+    if [[ "$DRY_RUN" == 1 ]]; then exit 0; fi
+  fi
+fi
+
+if [[ "$MODE_GUI" == 1 ]]; then
+  open_gui "$GPR_FILE" "$PROJ_DIR" "$META_FILE"
+else
+  rev_info "Headless mode: project file $GPR_FILE"
+fi

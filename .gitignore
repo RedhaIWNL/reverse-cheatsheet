@@ -26,3 +26,6 @@ htmlcov/
 *.bak
 *.bak.[0-9]*
 site/
+
+# GDB history created when gdb runs from the repo root
+.gdb_history

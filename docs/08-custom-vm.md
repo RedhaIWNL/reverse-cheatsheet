@@ -151,7 +151,7 @@ If branch conditions depend on symbolic bytes, you have a symbolic control-flow 
 | [CTFtime writeup 23412](https://ctftime.org/writeup/23412) | VM instructions encoded as `sprintf` format strings; runtime-generated maze | Build syntax + semantic lifters to IR, optimize and translate to x86, then solve the maze dumped from GDB. |
 | [Insomni'hack 2022 Herald (sahuang)](https://sekai.team/blog/insomni-hack-teaser-2022/herald) | Hermes bytecode (not a custom native VM) | Flip a `JStrictEqual` to `JStrictNotEqual` in HASM via `hbctool` to bypass the password check. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

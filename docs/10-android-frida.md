@@ -408,7 +408,7 @@ frida-trace -U -f com.example.app -I 'libfoo.so'
 | [HacktivityCon CTF Mobile write-up (GoggleHeadedHacker)](https://goggleheadedhacker.com/blog/post/19) | Hardcoded resource flag, HTTP PIN brute force, and JNI `strncmp`/XOR reversing in Cutter. |
 | [Schizo Crackme (0xh4ty)](https://0xh4ty.github.io/posts/schizo-crackme-writeup-a-reverse-engineering-deep-dive.html) | Dump an embedded shared object written to `/tmp` before it is unlinked; useful for mobile-style native packing too. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

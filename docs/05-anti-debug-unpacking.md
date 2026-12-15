@@ -183,7 +183,7 @@ When the binary implements a custom VM (dispatch loop + bytecode), treat it as a
 | [Flare-On 2020 Wednesday (0xdf)](https://0xdf.gitlab.io/flare-on-2020/wednesday) | Forcing a fail flag to zero skipped decryption side effects; the correct patch was `je` → `jmp` with NOP padding. |
 | [Flare-On 5 CTF — Challenge 12 (rce4fun)](http://rce4fun.blogspot.com/2018/10/flare-on-5-ctf-challenge-12-writeup.html) | Lift a custom RSSB bytecode VM into a small C emulator and instrument it to recover verification logic. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

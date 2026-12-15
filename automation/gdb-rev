@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+# gdb-rev - pwndbg + TUI GDB session wrapper for reverse engineering.
+#
+# pwndbg is loaded through ~/.gdbinit (already configured on this machine).
+# This wrapper adds Intel syntax, sane defaults, the repo's GDB helper
+# commands, optional TUI layout, and entry/main breakpoints.
+#
+# Part of the rev-automation toolkit. Run `gdb-rev --help` for options.
+
+set -euo pipefail
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  gdb-rev [options] <binary> [-- <inferior args...>]
+  gdb-rev [options] --attach <pid>
+  gdb-rev [options] --core <core-file> [binary]
+  gdb-rev --batch [options] <binary> [-- <inferior args...>]
+
+Starts GDB with pwndbg (via ~/.gdbinit), Intel disassembly, the repository's
+rev-* helper commands, and stops at main (or entry) by default. When run in a
+terminal, TUI mode is enabled; use --no-tui for the plain pwndbg prompt.
+
+Options:
+  --tui / --no-tui     Force TUI on/off (default: on when stdin/stdout is a TTY)
+  --stop MODE          Stop at: main (default), entry (starti before constructors), none
+  --attach PID         Attach to a running process
+  --core FILE          Load a core dump (optionally with the matching binary)
+  --plain              Do not load pwndbg (implies -nx, plain GDB + helpers)
+  --batch              Run non-interactively (for scripts/tests)
+  -ex CMD              Extra GDB command to run after starting (repeatable)
+  --no-helpers         Skip loading scripts/dynamic/gdb_rev.gdb
+  --no-start           Alias for --stop none
+  --verbose            Print the final GDB command line
+  -h, --help           Show this help
+
+Inferior arguments: put them after the binary or after `--`:
+  gdb-rev ./challenge -- input.txt
+  gdb-rev ./challenge input.txt
+
+Helper commands loaded from scripts/dynamic/gdb_rev.gdb:
+  rev-ctx, rev-stack [N], rev-dump ADDR LEN FILE, rev-findbyte ADDR LEN BYTE,
+  rev-write-bp, rev-trace-cmp. Pwndbg also gives you checksec, vmmap, got,
+  telescope, breakrva, piebase, hexdump, search, cyclic, etc.
+
+Examples:
+  gdb-rev ./challenge
+  gdb-rev --no-tui ./challenge -- flag{test}
+  gdb-rev --stop entry ./challenge        # starti: earliest stop, before constructors/anti-debug
+  gdb-rev --attach 12345
+  gdb-rev --batch --no-tui --stop main -ex 'info registers rip' ./challenge
+EOF
+}
+
+TUI_MODE="auto"
+STOP_MODE="main"
+ATTACH_PID=""
+CORE_FILE=""
+PLAIN=0
+BATCH=0
+VERBOSE=0
+USE_HELPERS=1
+BINARY=""
+INFERIOR_ARGS=()
+EXTRA_EX=()
+SEEN_DASHDASH=0
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --tui) TUI_MODE="on"; shift ;;
+    --no-tui) TUI_MODE="off"; shift ;;
+    --stop) [[ $# -ge 2 ]] || rev_die "--stop needs main|entry|none"; STOP_MODE="$2"; shift 2 ;;
+    --no-start) STOP_MODE="none"; shift ;;
+    --attach) [[ $# -ge 2 ]] || rev_die "--attach needs a PID"; ATTACH_PID="$2"; shift 2 ;;
+    --core) [[ $# -ge 2 ]] || rev_die "--core needs a file"; CORE_FILE="$2"; shift 2 ;;
+    --plain) PLAIN=1; shift ;;
+    --batch) BATCH=1; shift ;;
+    --verbose) VERBOSE=1; shift ;;
+    --no-helpers) USE_HELPERS=0; shift ;;
+    -ex) [[ $# -ge 2 ]] || rev_die "-ex needs a GDB command"; EXTRA_EX+=("$2"); shift 2 ;;
+    --) SEEN_DASHDASH=1; shift; break ;;
+    -*) rev_die "unknown option: $1 (try --help)" ;;
+    *)
+      if [[ -z "$BINARY" && -z "$ATTACH_PID" && -z "$CORE_FILE" ]]; then
+        BINARY="$1"
+      else
+        INFERIOR_ARGS+=("$1")
+      fi
+      shift
+      ;;
+  esac
+done
+if [[ "$SEEN_DASHDASH" == 1 ]]; then
+  for arg in "$@"; do
+    INFERIOR_ARGS+=("$arg")
+  done
+fi
+
+case "$STOP_MODE" in main|entry|none) ;; *) rev_die "--stop must be main, entry or none" ;; esac
+if [[ -n "$ATTACH_PID" && ( -n "$BINARY" || -n "$CORE_FILE" ) ]]; then
+  rev_die "use --attach alone (no binary/core arguments)"
+fi
+if [[ -n "$ATTACH_PID" && ${#INFERIOR_ARGS[@]} -gt 0 ]]; then
+  rev_die "--attach does not take inferior arguments"
+fi
+if [[ -n "$CORE_FILE" && ! -f "$CORE_FILE" ]]; then
+  rev_die "core file not found: $CORE_FILE"
+fi
+if [[ -n "$CORE_FILE" && ${#INFERIOR_ARGS[@]} -gt 0 ]]; then
+  rev_die "--core mode does not take inferior arguments (pass an optional binary after --core CORE)"
+fi
+if [[ -z "$ATTACH_PID" && -z "$CORE_FILE" && -z "$BINARY" ]]; then
+  usage
+  exit 1
+fi
+if [[ -n "$BINARY" && ! -f "$BINARY" ]]; then
+  rev_die "binary not found: $BINARY"
+fi
+
+rev_require_cmd gdb
+
+TUI=0
+if [[ "$TUI_MODE" == "on" ]]; then
+  TUI=1
+elif [[ "$TUI_MODE" == "auto" && "$BATCH" == 0 && -t 0 && -t 1 ]]; then
+  TUI=1
+fi
+
+GDB_ARGS=(-q)
+if [[ "$PLAIN" == 1 ]]; then
+  GDB_ARGS+=(-nx)
+else
+  # Normally pwndbg loads from ~/.gdbinit. If that entry is missing, source
+  # the installed pwndbg explicitly so the wrapper still gets its commands.
+  if [[ -f /usr/share/pwndbg/gdbinit.py ]] && ! grep -qs 'pwndbg' "$HOME/.gdbinit" 2>/dev/null; then
+    GDB_ARGS+=(-ex 'source /usr/share/pwndbg/gdbinit.py')
+  fi
+fi
+if [[ "$TUI" == 1 ]]; then
+  GDB_ARGS+=(-tui)
+fi
+
+# Helper commands must be defined before we stop/run.
+if [[ "$USE_HELPERS" == 1 ]]; then
+  helpers="$GDB_HELPERS_FILE"
+  if [[ ! -f "$helpers" ]]; then
+    helpers="$REV_AUTOMATION_HOME/scripts/dynamic/gdb_rev.gdb"
+  fi
+  if [[ -f "$helpers" ]]; then
+    GDB_ARGS+=(-x "$helpers")
+  else
+    rev_warn "GDB helper file not found; continuing without rev-* commands"
+  fi
+fi
+
+GDB_ARGS+=(
+  -ex 'set pagination off'
+  -ex 'set confirm off'
+  -ex 'set disassembly-flavor intel'
+  -ex 'set print pretty on'
+  -ex 'set breakpoint pending on'
+  -ex 'set disassemble-next-line on'
+  -ex 'set debuginfod enabled off'
+)
+
+if [[ -n "$ATTACH_PID" ]]; then
+  [[ "$ATTACH_PID" =~ ^[0-9]+$ ]] || rev_die "invalid PID: $ATTACH_PID"
+  GDB_ARGS+=(-p "$ATTACH_PID")
+  if [[ "$TUI" == 1 && "$BATCH" == 0 ]]; then
+    GDB_ARGS+=(-ex 'layout split')
+  fi
+  for cmd in "${EXTRA_EX[@]}"; do GDB_ARGS+=(-ex "$cmd"); done
+elif [[ -n "$CORE_FILE" ]]; then
+  GDB_ARGS+=(-c "$CORE_FILE")
+  if [[ -n "$BINARY" ]]; then
+    GDB_ARGS+=("$BINARY")
+  fi
+  if [[ "$TUI" == 1 && "$BATCH" == 0 ]]; then
+    GDB_ARGS+=(-ex 'layout split')
+  fi
+  for cmd in "${EXTRA_EX[@]}"; do GDB_ARGS+=(-ex "$cmd"); done
+else
+  # All -ex options MUST come before --args; anything after --args goes to the inferior.
+  case "$STOP_MODE" in
+    main)  GDB_ARGS+=(-ex 'start') ;;
+    entry) GDB_ARGS+=(-ex 'starti') ;;
+    none)  ;;
+  esac
+  if [[ "$TUI" == 1 && "$STOP_MODE" != "none" && "$BATCH" == 0 ]]; then
+    GDB_ARGS+=(-ex 'layout split')
+  fi
+  for cmd in "${EXTRA_EX[@]}"; do GDB_ARGS+=(-ex "$cmd"); done
+  if [[ "$BATCH" == 1 ]]; then
+    GDB_ARGS+=(-batch)
+  fi
+  GDB_ARGS+=(--args "$BINARY" "${INFERIOR_ARGS[@]}")
+fi
+
+if [[ "$BATCH" == 1 && ( -n "$ATTACH_PID" || -n "$CORE_FILE" ) ]]; then
+  GDB_ARGS+=(-batch)
+fi
+
+if [[ "$VERBOSE" == 1 ]]; then
+  printf '[i] gdb' >&2
+  printf ' %q' "${GDB_ARGS[@]}" >&2
+  printf '\n' >&2
+fi
+
+exec gdb "${GDB_ARGS[@]}"

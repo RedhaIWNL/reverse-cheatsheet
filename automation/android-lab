@@ -1,0 +1,943 @@
+#!/usr/bin/env bash
+# android-lab - rootable Android emulator + Burp Suite proxy + CA + Frida helper.
+#
+# Part of the rev-automation toolkit. Targets a rootable google_apis AVD
+# (default: rev-root, Android 13 / API 33, x86_64). Configuration lives in
+# ~/.config/rev-automation/config.env (see automation/config.example.env).
+#
+# Run `android-lab help` for commands.
+
+set -euo pipefail
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$SCRIPT_DIR/lib/common.sh"
+
+ADB="$ANDROID_SDK_ROOT/platform-tools/adb"
+EMULATOR="$ANDROID_SDK_ROOT/emulator/emulator"
+SDKMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+AVDMANAGER="$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/avdmanager"
+
+STATE="$REV_STATE_DIR/android"
+CERTS_DIR="$STATE/certs"
+LOGS_DIR="$STATE/logs"
+CA_DER="$CERTS_DIR/burp-cacert.der"
+CA_PEM="$CERTS_DIR/burp-cacert.pem"
+EMU_PID_FILE="$STATE/emulator.pid"
+BURP_PID_FILE="$STATE/burp.pid"
+BURP_PORT_FILE="$STATE/burp.port"
+BURP_OPTIONS_FILE="$STATE/burp-project-options.json"
+
+# Explicit serial for this wrapper (matches ANDROID_EMULATOR_PORT by default).
+ANDROID_SERIAL="${ANDROID_SERIAL:-emulator-${ANDROID_EMULATOR_PORT}}"
+export ANDROID_SERIAL
+
+usage() {
+  cat <<'EOF'
+Usage: android-lab <command> [options]
+
+Commands:
+  doctor                      Check host tools, AVD, Burp, Frida, KVM and memory
+  setup-avd [--force]         Download the rootable system image and create the AVD
+  up [--headless|--window]    Boot the AVD, wait for boot, enable adb root + remount
+     [--avd NAME] [--gpu MODE] [--cold] [--wipe-data]
+  root                        Run `adb root` + `adb remount` on the running device
+  burp [--restart] [--port N] Start Burp Suite proxy listener + export CA (Pro uses the lab project file)
+  burp-ca                     Download/export Burp's CA certificate (DER + PEM)
+  cert [--no-reboot]          Install the Burp CA into the Android system trust store
+  proxy on|off|status         Set/clear the device proxy via adb reverse + http_proxy
+  frida [start|status|stop]   Install/cache frida-tools + frida-server, start, test
+  install <apk> [--launch]    Install an APK (and optionally launch its launcher activity)
+  status                      Show device, proxy, Burp, CA and Frida state
+  down [--emulator-only|--burp-only]  Stop the emulator and/or wrapper-started Burp
+  help                        Show this help
+
+Typical session:
+  android-lab doctor
+  android-lab setup-avd              # once; downloads google_apis API 33 x86_64 (~1+ GB)
+  android-lab up                     # windowed mode; add --headless on servers
+  android-lab burp                   # opens Burp GUI; proxy listener 127.0.0.1:8080
+  android-lab cert                   # installs Burp CA as a system CA (reboots once)
+  android-lab proxy on               # adb reverse + global http_proxy 127.0.0.1:8080
+  android-lab frida                  # optional: frida-server for the emulator ABI
+  android-lab install app.apk --launch
+  android-lab status
+  android-lab down
+
+Config: ~/.config/rev-automation/config.env
+Important Android notes:
+  * Genymotion is not required; this lab uses a rootable google_apis AVD because
+    Play Store images do not allow `adb root` / writable system CA store.
+  * Android 14+ moved the system CA store into the Conscrypt APEX; this lab uses
+    API 33 so `/system/etc/security/cacerts` works. On API 34+ the cert command
+    refuses unless FORCE_CERT_INSTALL=1 (see docs).
+  * Burp-bound apps that pin certificates still need Frida bypass or patching;
+    see scripts/android/frida_bypass.js and docs/10-android-frida.md.
+  * adb reverse forwards device 127.0.0.1:8080 to host 127.0.0.1:8080, so Burp's
+    default loopback listener works without exposing it to the network.
+EOF
+}
+
+info() { rev_info "$@"; }
+ok()   { rev_ok "$@"; }
+warn() { rev_warn "$@"; }
+die()  { rev_die "$@"; }
+
+need_adb() {
+  [[ -x "$ADB" ]] || die "adb not found at $ADB (set ANDROID_SDK_ROOT in $REV_CONFIG_FILE)"
+}
+
+need_emulator() {
+  need_adb
+  [[ -x "$EMULATOR" ]] || die "emulator not found at $EMULATOR (install Android Emulator via sdkmanager)"
+}
+
+need_sdkmanager() {
+  [[ -x "$SDKMANAGER" ]] || die "sdkmanager not found at $SDKMANAGER"
+  [[ -x "$AVDMANAGER" ]] || die "avdmanager not found at $AVDMANAGER"
+}
+
+device_online() {
+  need_adb
+  "$ADB" -s "$ANDROID_SERIAL" get-state 2>/dev/null | grep -q '^device$'
+}
+
+wait_boot() {
+  local timeout="${1:-$ANDROID_BOOT_TIMEOUT}" waited=0 state=""
+  info "Waiting for $ANDROID_SERIAL to finish booting (timeout ${timeout}s)..."
+  while (( waited < timeout )); do
+    state="$("$ADB" -s "$ANDROID_SERIAL" get-state 2>/dev/null || true)"
+    if [[ "$state" == "device" ]]; then
+      local booted
+      booted="$("$ADB" -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+      if [[ "$booted" == "1" ]]; then
+        return 0
+      fi
+    fi
+    sleep 2
+    waited=$((waited + 2))
+  done
+  return 1
+}
+
+is_root() {
+  "$ADB" -s "$ANDROID_SERIAL" shell id 2>/dev/null | grep -q 'uid=0'
+}
+
+root_adbd_once() {
+  if ! is_root; then
+    "$ADB" -s "$ANDROID_SERIAL" root >/dev/null 2>&1 || true
+    "$ADB" -s "$ANDROID_SERIAL" wait-for-device >/dev/null 2>&1 || true
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+      is_root && break
+      sleep 1
+    done
+  fi
+  is_root
+}
+
+ensure_root() {
+  need_adb
+  device_online || { warn "No online device $ANDROID_SERIAL"; return 1; }
+  if ! root_adbd_once; then
+    warn "adb root did not give uid=0. This image is probably not rootable (Play Store images cannot be rooted; use the google_apis AVD from setup-avd)."
+    return 1
+  fi
+  ok "adbd is running as root"
+  info "Remounting /system writable (adb remount)..."
+  local rout
+  rout="$("$ADB" -s "$ANDROID_SERIAL" remount 2>&1 || true)"
+  if printf '%s' "$rout" | grep -qiE 'reboot|disabling verity|disabling.*verity'; then
+    info "adb remount needs one reboot to disable verity; rebooting and retrying (one-time per AVD)..."
+    "$ADB" -s "$ANDROID_SERIAL" reboot >/dev/null 2>&1 || true
+    sleep 3
+    if ! wait_boot "$ANDROID_BOOT_TIMEOUT"; then
+      warn "Emulator did not finish booting after the verity reboot"
+      return 1
+    fi
+    if ! root_adbd_once; then
+      warn "Could not regain root adbd after the verity reboot"
+      return 1
+    fi
+    rout="$("$ADB" -s "$ANDROID_SERIAL" remount 2>&1 || true)"
+  fi
+  if printf '%s' "$rout" | grep -qi 'remount succeeded'; then
+    ok "System partition remounted (overlayfs)"
+  else
+    warn "adb remount did not report success: $(printf '%s' "$rout" | tr '\n' ' ' | cut -c1-160)"
+    return 0
+  fi
+  if "$ADB" -s "$ANDROID_SERIAL" shell 'touch /system/etc/security/cacerts/.rev_probe 2>/dev/null && rm -f /system/etc/security/cacerts/.rev_probe' 2>/dev/null; then
+    ok "System partition is writable (/system/etc/security/cacerts)"
+  else
+    warn "System partition is still not writable; system CA installation will fail (is the emulator started with -writable-system / ANDROID_WRITABLE_SYSTEM=1?)"
+  fi
+  return 0
+}
+
+avd_exists() {
+  local name="$1"
+  [[ -x "$EMULATOR" ]] || return 1
+  ANDROID_AVD_HOME="$ANDROID_AVD_HOME" "$EMULATOR" -list-avds 2>/dev/null | grep -qx "$name"
+}
+
+# --------------------------------------------------------------------------- doctor
+cmd_doctor() {
+  local okc=0 warnc=0
+  check() { # check <label> <condition-result 0/1> <detail>
+    if [[ "$2" == 0 ]]; then ok "[ok]   $1: $3"; okc=$((okc+1)); else warn "[miss] $1: $3"; warnc=$((warnc+1)); fi
+  }
+  header() { printf '\n== %s ==\n' "$1"; }
+
+  header "Host"
+  info "Config file: $REV_CONFIG_FILE $([[ -f "$REV_CONFIG_FILE" ]] && echo '(loaded)' || echo '(not found; using built-in defaults)')"
+  info "State dir:   $STATE"
+  local mem; mem="$(rev_mem_available_mb)"
+  if (( mem < 1500 )); then warn "[low]  Available RAM: ${mem} MB (emulator + Burp may swap heavily; close memory hogs)"
+  else info "Available RAM: ${mem} MB"; fi
+  if [[ -e /dev/kvm ]]; then ok "[ok]   KVM: /dev/kvm present"; else warn "[miss] KVM: /dev/kvm missing (emulator will be very slow)"; fi
+  command -v gcc >/dev/null && ok "[ok]   gcc: $(command -v gcc)" || warn "[miss] gcc not found"
+
+  header "Android SDK"
+  local rc=0
+  [[ -x "$ADB" ]] && { ok "[ok]   adb: $ADB"; } || { warn "[miss] adb: $ADB"; rc=1; }
+  [[ -x "$EMULATOR" ]] && { ok "[ok]   emulator: $EMULATOR"; } || { warn "[miss] emulator: $EMULATOR"; rc=1; }
+  [[ -x "$SDKMANAGER" ]] && ok "[ok]   sdkmanager: $SDKMANAGER" || warn "[miss] sdkmanager: $SDKMANAGER"
+  [[ -d "$ANDROID_AVD_HOME" ]] && info "AVD home: $ANDROID_AVD_HOME" || warn "[miss] AVD home does not exist: $ANDROID_AVD_HOME"
+  if avd_exists "$ANDROID_AVD_NAME"; then ok "[ok]   AVD '$ANDROID_AVD_NAME' exists"; else warn "[miss] AVD '$ANDROID_AVD_NAME' not found (run: android-lab setup-avd)"; fi
+  if device_online; then ok "[ok]   device $ANDROID_SERIAL online"; else info "Device $ANDROID_SERIAL is not running"; fi
+  if [[ -x "$ADB" && -x "$EMULATOR" ]]; then
+    local accel; accel="$("$EMULATOR" -accel-check 2>/dev/null | tr '\n' ' ' || true)"
+    info "Acceleration: ${accel:-unknown}"
+  fi
+
+  header "Burp Suite"
+  if [[ -x "$BURP_EXEC" ]]; then ok "[ok]   Burp executable: $BURP_EXEC"; else warn "[miss] Burp executable: $BURP_EXEC"; fi
+  info "Burp project:  $BURP_PROJECT_FILE"
+  info "Burp proxy:    127.0.0.1:$BURP_PROXY_PORT (device uses adb reverse)"
+  if rev_is_listening "$BURP_PROXY_PORT" 127.0.0.1; then ok "[ok]   port $BURP_PROXY_PORT is listening"; else info "Port $BURP_PROXY_PORT is not listening (start: android-lab burp)"; fi
+  if [[ -f "$CA_PEM" ]]; then ok "[ok]   Burp CA exported: $CA_PEM"; else info "Burp CA not exported yet"; fi
+
+  header "Frida"
+  if [[ -x "$FRIDA_VENV/bin/frida" ]]; then ok "[ok]   frida-tools: $("$FRIDA_VENV/bin/frida" --version 2>/dev/null || echo installed)"; else info "frida-tools venv not installed yet (run: android-lab frida)"; fi
+  if device_online; then
+    if "$ADB" -s "$ANDROID_SERIAL" shell pidof frida-server >/dev/null 2>&1; then ok "[ok]   frida-server running on device"; else info "frida-server is not running on device"; fi
+  fi
+}
+
+# --------------------------------------------------------------------------- AVD setup
+cmd_setup_avd() {
+  local force=0 avd_name="$ANDROID_AVD_NAME" image="$ANDROID_SYSTEM_IMAGE"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --force) force=1; shift ;;
+      --avd) [[ $# -ge 2 ]] || die "--avd needs a name"; avd_name="$2"; shift 2 ;;
+      --image) [[ $# -ge 2 ]] || die "--image needs an sdkmanager package"; image="$2"; shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown setup-avd option: $1" ;;
+    esac
+  done
+  need_sdkmanager
+  mkdir -p "$ANDROID_AVD_HOME"
+
+  # Check if the system image is installed (sdkmanager accepts repeated installs, but huge).
+  local image_rel
+  image_rel="$(printf '%s' "$image" | tr ';' '/')"
+  local image_dir="$ANDROID_SDK_ROOT/$image_rel"
+  if [[ ! -f "$image_dir/system.img" && ! -f "$image_dir/kernel-ranchu" && ! -f "$image_dir/ramdisk.img" ]]; then
+    info "System image $image is not installed. Downloading (this can be 1+ GB and take a while)..."
+    ( yes || true ) | "$SDKMANAGER" --sdk_root="$ANDROID_SDK_ROOT" "$image"
+    if [[ ! -f "$image_dir/system.img" && ! -f "$image_dir/kernel-ranchu" && ! -f "$image_dir/ramdisk.img" ]]; then
+      die "system image still looks incomplete after install: $image_dir"
+    fi
+  else
+    info "System image already installed: $image_dir"
+  fi
+
+  if avd_exists "$avd_name"; then
+    if [[ "$force" == 1 ]]; then
+      info "Deleting existing AVD '$avd_name'..."
+      ANDROID_AVD_HOME="$ANDROID_AVD_HOME" "$AVDMANAGER" delete avd -n "$avd_name" >/dev/null 2>&1 || true
+      rm -rf -- "$ANDROID_AVD_HOME/$avd_name.avd" "$ANDROID_AVD_HOME/$avd_name.ini"
+    else
+      ok "AVD '$avd_name' already exists (use --force to recreate)"
+      info "Path: $ANDROID_AVD_HOME/$avd_name.avd"
+      return 0
+    fi
+  fi
+
+  local device_args=()
+  if ANDROID_AVD_HOME="$ANDROID_AVD_HOME" "$AVDMANAGER" list device -c 2>/dev/null | grep -qx 'pixel_5'; then
+    device_args=(--device pixel_5)
+  fi
+  info "Creating AVD '$avd_name' from $image..."
+  # `echo no` answers "Do you wish to create a custom hardware profile?"
+  if ! echo no | ANDROID_AVD_HOME="$ANDROID_AVD_HOME" "$AVDMANAGER" create avd --force --name "$avd_name" --package "$image" "${device_args[@]}" >/tmp/android-lab-avd-create.log 2>&1; then
+    warn "avdmanager create failed:"
+    tail -n 20 /tmp/android-lab-avd-create.log >&2 || true
+    die "could not create AVD '$avd_name'"
+  fi
+  local cfg="$ANDROID_AVD_HOME/$avd_name.avd/config.ini"
+  [[ -f "$cfg" ]] || die "AVD config not found after creation: $cfg"
+  python3 - "$cfg" "$ANDROID_RAM_MB" "$ANDROID_CORES" <<'PY'
+import sys
+path, ram, cores = sys.argv[1:4]
+wanted = {
+    "hw.ramSize": ram,
+    "vm.heapSize": "256",
+    "hw.cpu.ncore": cores,
+    "hw.keyboard": "yes",
+    "hw.gpu.enabled": "yes",
+    "hw.gpu.mode": "auto",
+    "hw.audioInput": "no",
+    "showDeviceFrame": "no",
+    "disk.dataPartition.size": "4096M",
+}
+lines = []
+seen = set()
+for raw in open(path, encoding="utf-8"):
+    line = raw.rstrip("\n")
+    if "=" in line and not line.lstrip().startswith("#"):
+        key = line.split("=", 1)[0].strip()
+        if key in wanted:
+            lines.append(f"{key}={wanted[key]}")
+            seen.add(key)
+            continue
+    lines.append(line)
+for key, value in wanted.items():
+    if key not in seen:
+        lines.append(f"{key}={value}")
+open(path, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+  ok "AVD created: $avd_name"
+  info "Config: $cfg (RAM ${ANDROID_RAM_MB} MB, ${ANDROID_CORES} cores)"
+  info "Next: android-lab up"
+}
+
+# --------------------------------------------------------------------------- up / root
+cmd_up() {
+  local avd_name="$ANDROID_AVD_NAME" headless="$ANDROID_HEADLESS" gpu="$ANDROID_GPU" cold=0 wipe=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --avd) [[ $# -ge 2 ]] || die "--avd needs a name"; avd_name="$2"; shift 2 ;;
+      --headless) headless=1; shift ;;
+      --window) headless=0; shift ;;
+      --gpu) [[ $# -ge 2 ]] || die "--gpu needs a mode"; gpu="$2"; shift 2 ;;
+      --cold) cold=1; shift ;;
+      --wipe-data) wipe=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown up option: $1" ;;
+    esac
+  done
+  need_emulator
+  mkdir -p "$STATE" "$LOGS_DIR"
+
+  if device_online; then
+    ok "Device $ANDROID_SERIAL is already online"
+    ensure_root || true
+    return 0
+  fi
+
+  avd_exists "$avd_name" || die "AVD '$avd_name' not found. Run: android-lab setup-avd"
+  local avail; avail="$(rev_mem_available_mb)"
+  if (( avail < 2500 )); then
+    warn "Only ${avail} MB RAM available. Emulator is capped at ${ANDROID_RAM_MB} MB, but Burp also needs memory; expect heavy swapping."
+  fi
+  info "Starting AVD '$avd_name' (serial $ANDROID_SERIAL, RAM ${ANDROID_RAM_MB} MB, GPU $gpu, headless=$headless)..."
+
+  local emu_args=(
+    -avd "$avd_name"
+    -port "$ANDROID_EMULATOR_PORT"
+    -memory "$ANDROID_RAM_MB"
+    -cores "$ANDROID_CORES"
+    -gpu "$gpu"
+    -no-boot-anim
+    -no-snapshot-save
+  )
+  # -writable-system enables adb remount (needed for the system CA store on API 33).
+  [[ "${ANDROID_WRITABLE_SYSTEM:-1}" == 1 ]] && emu_args+=(-writable-system)
+  [[ "$headless" == 1 ]] && emu_args+=(-no-window -no-audio)
+  [[ "$cold" == 1 ]] && emu_args+=(-no-snapshot-load)
+  [[ "$wipe" == 1 ]] && emu_args+=(-wipe-data)
+
+  local log="$LOGS_DIR/emulator.log"
+  ( ANDROID_AVD_HOME="$ANDROID_AVD_HOME" nohup "$EMULATOR" "${emu_args[@]}" >"$log" 2>&1 & echo $! > "$EMU_PID_FILE" )
+
+  if ! wait_boot "$ANDROID_BOOT_TIMEOUT"; then
+    warn "Timed out waiting for boot. Last emulator log lines:"
+    tail -n 25 "$log" >&2 || true
+    die "emulator did not finish booting"
+  fi
+  ok "Boot completed: $ANDROID_SERIAL"
+  # Make the session comfortable for manual testing.
+  "$ADB" -s "$ANDROID_SERIAL" shell settings put global window_animation_scale 0 >/dev/null 2>&1 || true
+  "$ADB" -s "$ANDROID_SERIAL" shell settings put global transition_animation_scale 0 >/dev/null 2>&1 || true
+  "$ADB" -s "$ANDROID_SERIAL" shell settings put global animator_duration_scale 0 >/dev/null 2>&1 || true
+  "$ADB" -s "$ANDROID_SERIAL" shell svc power stayon true >/dev/null 2>&1 || true
+  "$ADB" -s "$ANDROID_SERIAL" shell input keyevent 82 >/dev/null 2>&1 || true
+  ensure_root || true
+  local api; api="$("$ADB" -s "$ANDROID_SERIAL" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n' || true)"
+  ok "Android API level: ${api:-unknown}"
+  echo "$ANDROID_SERIAL" > "$STATE/serial"
+  info "Next: android-lab burp, android-lab cert, android-lab proxy on"
+}
+
+cmd_root() {
+  ensure_root
+}
+
+# --------------------------------------------------------------------------- status
+cmd_status() {
+  need_adb
+  local online=0
+  if device_online; then online=1; fi
+  printf '== Android lab status ==\n'
+  info "Config: $REV_CONFIG_FILE"
+  info "AVD: $ANDROID_AVD_NAME ($ANDROID_AVD_HOME)"
+  info "Target serial: $ANDROID_SERIAL"
+  if [[ "$online" == 1 ]]; then
+    local api abi booted uid proxy
+    api="$("$ADB" -s "$ANDROID_SERIAL" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n' || true)"
+    abi="$("$ADB" -s "$ANDROID_SERIAL" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r\n' || true)"
+    booted="$("$ADB" -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r\n' || true)"
+    uid="$("$ADB" -s "$ANDROID_SERIAL" shell id 2>/dev/null | tr -d '\r\n' || true)"
+    proxy="$("$ADB" -s "$ANDROID_SERIAL" shell settings get global http_proxy 2>/dev/null | tr -d '\r\n' || true)"
+    printf '  device:   online (API %s, ABI %s, boot_completed=%s)\n' "${api:-?}" "${abi:-?}" "${booted:-?}"
+    printf '  adbd:     %s\n' "${uid:-unknown}"
+    printf '  proxy:    %s\n' "${proxy:-unknown}"
+    local rev; rev="$("$ADB" -s "$ANDROID_SERIAL" reverse --list 2>/dev/null || true)"
+    printf '  reverse:  %s\n' "${rev:-'(none)'}"
+    if [[ -n "${api:-}" && "$api" =~ ^[0-9]+$ && "$api" -le 33 ]]; then
+      local hash_file=""
+      if [[ -f "$CA_PEM" ]]; then
+        local hash; hash="$(openssl x509 -inform PEM -in "$CA_PEM" -subject_hash_old -noout 2>/dev/null || true)"
+        [[ -n "$hash" ]] && hash_file="/system/etc/security/cacerts/${hash}.0"
+      fi
+      if [[ -n "$hash_file" ]] && "$ADB" -s "$ANDROID_SERIAL" shell test -f "$hash_file" 2>/dev/null; then
+        ok "  system CA: installed ($hash_file)"
+      else
+        info "  system CA: not installed (run: android-lab cert)"
+      fi
+    else
+      info "  system CA: API ${api:-?} (this lab targets API 33 for direct system CA installation)"
+    fi
+    if "$ADB" -s "$ANDROID_SERIAL" shell pidof frida-server >/dev/null 2>&1; then ok "  frida:    frida-server running"; else info "  frida:    frida-server not running"; fi
+  else
+    warn "Device $ANDROID_SERIAL is not online (run: android-lab up)"
+  fi
+  if rev_is_listening "$BURP_PROXY_PORT" 127.0.0.1; then ok "Burp proxy listener: 127.0.0.1:$BURP_PROXY_PORT is up"; else info "Burp proxy listener: not listening on $BURP_PROXY_PORT"; fi
+  if [[ -f "$CA_PEM" ]]; then ok "Burp CA: $CA_PEM"; else info "Burp CA: not exported yet"; fi
+  if [[ -f "$CA_DER" ]]; then info "Burp CA DER: $CA_DER"; fi
+}
+
+# --------------------------------------------------------------------------- Burp
+write_burp_options() {
+  mkdir -p "$STATE" "$CERTS_DIR" "$LOGS_DIR" "$BURP_PROJECTS_DIR"
+  python3 - "$BURP_OPTIONS_FILE" "$BURP_PROXY_PORT" <<'PY'
+import json, sys
+path, port = sys.argv[1], int(sys.argv[2])
+cfg = {
+    "proxy": {
+        "request_listeners": [
+            {
+                "certificate_mode": "per_host",
+                "custom_tls_protocols": [],
+                "enable_http2": False,
+                "listen_mode": "loopback_only",
+                "listener_port": port,
+                "running": True,
+                "use_custom_tls_protocols": False,
+            }
+        ]
+    }
+}
+json.dump(cfg, open(path, "w"), indent=2)
+PY
+}
+
+fetch_burp_ca() {
+  local port="$1" attempt
+  mkdir -p "$CERTS_DIR"
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    # Burp serves its CA on the proxy listener at /cert; try direct and proxied forms.
+    if curl -fsS --max-time 5 "http://127.0.0.1:${port}/cert" -o "$CA_DER.tmp" 2>/dev/null \
+       && openssl x509 -inform DER -in "$CA_DER.tmp" -noout >/dev/null 2>&1; then
+      mv "$CA_DER.tmp" "$CA_DER"
+      break
+    fi
+    if curl -fsS --max-time 5 -x "http://127.0.0.1:${port}" "http://burp/cert" -o "$CA_DER.tmp" 2>/dev/null \
+       && openssl x509 -inform DER -in "$CA_DER.tmp" -noout >/dev/null 2>&1; then
+      mv "$CA_DER.tmp" "$CA_DER"
+      break
+    fi
+    sleep 1
+  done
+  rm -f "$CA_DER.tmp" 2>/dev/null || true
+  if [[ ! -s "$CA_DER" ]] || ! openssl x509 -inform DER -in "$CA_DER" -noout >/dev/null 2>&1; then
+    rm -f "$CA_DER" 2>/dev/null || true
+    return 1
+  fi
+  if ! openssl x509 -inform DER -in "$CA_DER" -out "$CA_PEM" >/dev/null 2>&1; then
+    return 1
+  fi
+  return 0
+}
+
+pid_is_burp() {
+  local pid="$1"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  ps -p "$pid" -o args= 2>/dev/null | grep -qE 'BurpSuite|burpsuite\.jar|install4j\.burp'
+}
+
+pid_is_emulator() {
+  local pid="$1"
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  ps -p "$pid" -o args= 2>/dev/null | grep -qE '(^|/)emulator |qemu-system'
+}
+
+burp_pid_alive() {
+  [[ -f "$BURP_PID_FILE" ]] || return 1
+  local pid; pid="$(cat "$BURP_PID_FILE" 2>/dev/null || true)"
+  pid_is_burp "$pid" || return 1
+  kill -0 "$pid" 2>/dev/null
+}
+
+port_burp_pid() {
+  # Print the PID listening on TCP port $1 if it is a Burp process.
+  local port="$1" line pid
+  command -v ss >/dev/null 2>&1 || return 1
+  line="$(ss -ltnpH "sport = :$port" 2>/dev/null | head -1 || true)"
+  [[ -n "$line" ]] || return 1
+  pid="$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2 || true)"
+  [[ -n "$pid" ]] || return 1
+  pid_is_burp "$pid" || return 1
+  printf '%s\n' "$pid"
+}
+
+cmd_burp_ca() {
+  need_openssl_curl
+  local port="$BURP_PROXY_PORT"
+  [[ -f "$BURP_PORT_FILE" ]] && port="$(cat "$BURP_PORT_FILE" 2>/dev/null || echo "$BURP_PROXY_PORT")"
+  rev_is_listening "$port" 127.0.0.1 || die "Burp proxy is not listening on 127.0.0.1:$port (run: android-lab burp first)"
+  if fetch_burp_ca "$port"; then
+    ok "Burp CA exported:"
+    info "  DER: $CA_DER"
+    info "  PEM: $CA_PEM"
+    openssl x509 -in "$CA_PEM" -noout -subject -issuer -fingerprint -sha256 2>/dev/null | sed 's/^/      /' || true
+  else
+    die "Could not download Burp's CA at http://127.0.0.1:$port/cert. In Burp use Proxy > Options > Import/export CA certificate > Export > Certificate in DER format, save as $CA_DER, then run: openssl x509 -inform DER -in '$CA_DER' -out '$CA_PEM'"
+  fi
+}
+
+need_openssl_curl() {
+  rev_require_cmd openssl
+  rev_require_cmd curl
+}
+
+cmd_burp() {
+  local restart=0 port="$BURP_PROXY_PORT"
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --restart) restart=1; shift ;;
+      --port) [[ $# -ge 2 ]] || die "--port needs a number"; port="$2"; shift 2 ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown burp option: $1" ;;
+    esac
+  done
+  need_openssl_curl
+  [[ "$port" =~ ^[0-9]+$ ]] || die "invalid Burp port: $port"
+  [[ -x "$BURP_EXEC" ]] || die "Burp executable not found: $BURP_EXEC (set BURP_EXEC in $REV_CONFIG_FILE)"
+  BURP_PROXY_PORT="$port"
+  mkdir -p "$STATE" "$CERTS_DIR" "$LOGS_DIR" "$BURP_PROJECTS_DIR"
+  write_burp_options
+  echo "$port" > "$BURP_PORT_FILE"
+
+  if [[ "$restart" == 1 ]]; then
+    if burp_pid_alive; then
+      stop_burp_process
+      local w=0
+      while (( w < 8 )) && rev_is_listening "$port" 127.0.0.1; do sleep 1; w=$((w + 1)); done
+    elif rev_is_listening "$port" 127.0.0.1; then
+      warn "Port $port is held by a manually started process; --restart only stops a wrapper-started Burp."
+    fi
+  fi
+
+  if rev_is_listening "$port" 127.0.0.1; then
+    sleep 1
+    if rev_is_listening "$port" 127.0.0.1; then
+      local owner_pid=""
+      owner_pid="$(port_burp_pid "$port" || true)"
+      if [[ -n "$owner_pid" ]]; then
+        ok "Burp proxy already listening on 127.0.0.1:$port (PID $owner_pid)"
+        if [[ -f "$BURP_PID_FILE" ]] && ! burp_pid_alive; then
+          rm -f "$BURP_PID_FILE"   # stale file from an earlier launch; do not touch external Burp
+        fi
+        if fetch_burp_ca "$port"; then ok "Burp CA exported: $CA_DER"; fi
+        return 0
+      fi
+      # ss may not reveal the PID; accept the listener only if it serves a PortSwigger CA.
+      if fetch_burp_ca "$port" && openssl x509 -in "$CA_PEM" -noout -subject 2>/dev/null | grep -q 'PortSwigger'; then
+        ok "Burp proxy already listening on 127.0.0.1:$port"
+        if [[ -f "$BURP_PID_FILE" ]] && ! burp_pid_alive; then rm -f "$BURP_PID_FILE"; fi
+        ok "Burp CA exported: $CA_DER"
+        return 0
+      fi
+      die "Port $port is in use by something that is not Burp; free it or use: android-lab burp --port <other>"
+    fi
+  fi
+
+  local mem; mem="$(rev_mem_available_mb)"
+  (( mem < 900 )) && warn "Only ${mem} MB RAM available; Burp startup may be slow under memory pressure."
+  local log="$LOGS_DIR/burp.log"
+  local extra=()
+  if [[ -n "${BURP_EXTRA_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    extra=($BURP_EXTRA_ARGS)
+  fi
+  info "Starting Burp Suite (project: ${BURP_PROJECT_FILE} [Pro only; Community uses a temporary project], proxy listener: 127.0.0.1:$port)..."
+  info "Log: $log"
+  # Burp's launcher requires --option=value (a separate value argument is rejected).
+  ( setsid nohup "$BURP_EXEC" "--project-file=$BURP_PROJECT_FILE" "--config-file=$BURP_OPTIONS_FILE" --disable-auto-update "${extra[@]}" >"$log" 2>&1 & echo $! > "$BURP_PID_FILE" )
+
+  local waited=0 dead_checks=0
+  while (( waited < BURP_START_TIMEOUT )); do
+    if rev_is_listening "$port" 127.0.0.1; then break; fi
+    if burp_pid_alive; then dead_checks=0; else dead_checks=$((dead_checks + 1)); fi
+    # Allow a short grace period for launchers that fork before exiting.
+    if (( dead_checks >= 4 )); then break; fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  if ! rev_is_listening "$port" 127.0.0.1; then
+    warn "Burp is not listening on 127.0.0.1:$port after ${waited}s."
+    warn "Last log lines from $log:"
+    tail -n 25 "$log" >&2 || true
+    warn "If Burp opened with a first-run/license dialog, finish it once or check the proxy listener in the GUI, then rerun: android-lab burp"
+    die "Burp startup was not confirmed"
+  fi
+  ok "Burp proxy listener is up on 127.0.0.1:$port"
+  if fetch_burp_ca "$port"; then
+    ok "Burp CA exported:"
+    info "  DER: $CA_DER"
+    info "  PEM: $CA_PEM"
+  else
+    warn "Burp is running but the CA could not be downloaded from http://127.0.0.1:$port/cert."
+    warn "Export it once from Burp (Proxy > Options > Import/export CA certificate > Certificate in DER format) to $CA_DER, then run: openssl x509 -inform DER -in '$CA_DER' -out '$CA_PEM'"
+  fi
+}
+
+# --------------------------------------------------------------------------- CA cert
+cmd_cert() {
+  local no_reboot=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --no-reboot) no_reboot=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown cert option: $1" ;;
+    esac
+  done
+  need_adb
+  rev_require_cmd openssl
+  device_online || die "Device $ANDROID_SERIAL is not online (run: android-lab up)"
+  local api; api="$("$ADB" -s "$ANDROID_SERIAL" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r\n' || true)"
+  if [[ "$api" =~ ^[0-9]+$ && "$api" -ge 34 && "${FORCE_CERT_INSTALL:-0}" != "1" ]]; then
+    die "Android API $api uses the Conscrypt APEX CA store; this script targets API <= 33. Create/use the API 33 AVD (rev-root) or set FORCE_CERT_INSTALL=1 if you know your image still uses /system/etc/security/cacerts."
+  fi
+  if [[ ! -s "$CA_DER" || ! -s "$CA_PEM" ]]; then
+    info "Burp CA not exported yet; trying to download it from the running proxy..."
+    if ! cmd_burp_ca; then
+      die "No Burp CA available. Start Burp with 'android-lab burp' first."
+    fi
+  fi
+  ensure_root || die "Root is required to install a system CA"
+  local hash name
+  hash="$(openssl x509 -inform PEM -in "$CA_PEM" -subject_hash_old -noout | tr -d '\r\n')"
+  [[ -n "$hash" ]] || die "could not compute CA subject hash"
+  name="${hash}.0"
+  info "Installing Burp CA as /system/etc/security/cacerts/$name ..."
+  "$ADB" -s "$ANDROID_SERIAL" push "$CA_PEM" /data/local/tmp/burp-cacert.pem >/dev/null
+  if ! "$ADB" -s "$ANDROID_SERIAL" shell "mkdir -p /system/etc/security/cacerts && cp /data/local/tmp/burp-cacert.pem /system/etc/security/cacerts/$name && chmod 644 /system/etc/security/cacerts/$name && (restorecon /system/etc/security/cacerts/$name 2>/dev/null || chcon u:object_r:system_file:s0 /system/etc/security/cacerts/$name 2>/dev/null || true)" 2>/tmp/android-lab-cert.err; then
+    tail -n 5 /tmp/android-lab-cert.err >&2 || true
+    die "Could not copy the CA into /system/etc/security/cacerts. Is the system partition writable (adb remount)?"
+  fi
+  "$ADB" -s "$ANDROID_SERIAL" shell "test -s /system/etc/security/cacerts/$name" || die "CA file is missing after copy"
+  ok "System CA installed: /system/etc/security/cacerts/$name"
+  if [[ "$no_reboot" == 1 ]]; then
+    warn "Reboot recommended/required before Android trusts the new system CA: adb -s $ANDROID_SERIAL reboot"
+    return 0
+  fi
+  info "Rebooting the emulator so Android reloads the system trust store..."
+  "$ADB" -s "$ANDROID_SERIAL" reboot >/dev/null 2>&1 || true
+  sleep 3
+  if ! wait_boot "$ANDROID_BOOT_TIMEOUT"; then
+    warn "Emulator did not report boot completion after reboot"
+    die "CA was copied, but reboot wait failed"
+  fi
+  ensure_root || true
+  "$ADB" -s "$ANDROID_SERIAL" shell "test -s /system/etc/security/cacerts/$name" || die "CA file disappeared after reboot (overlay not persistent?)"
+  ok "Burp CA is installed and persisted after reboot (system trust store)"
+  info "Verify HTTPS interception next: android-lab proxy on && open an HTTPS site from the emulator browser"
+}
+
+# --------------------------------------------------------------------------- proxy
+cmd_proxy() {
+  local action="${1:-status}"
+  [[ $# -gt 0 ]] && shift || true
+  need_adb
+  device_online || die "Device $ANDROID_SERIAL is not online (run: android-lab up)"
+  local port="$BURP_PROXY_PORT"
+  [[ -f "$BURP_PORT_FILE" ]] && port="$(cat "$BURP_PORT_FILE" 2>/dev/null || echo "$BURP_PROXY_PORT")"
+  case "$action" in
+    on)
+      info "Setting up adb reverse tcp:$port -> host 127.0.0.1:$port ..."
+      if ! "$ADB" -s "$ANDROID_SERIAL" reverse "tcp:$port" "tcp:$port" >/tmp/android-lab-reverse.err 2>&1; then
+        tail -n 5 /tmp/android-lab-reverse.err >&2 || true
+        die "adb reverse failed; the emulator/device may not support reverse TCP forwarding"
+      fi
+      "$ADB" -s "$ANDROID_SERIAL" shell settings put global http_proxy "127.0.0.1:$port" >/dev/null
+      local current; current="$("$ADB" -s "$ANDROID_SERIAL" shell settings get global http_proxy 2>/dev/null | tr -d '\r\n')"
+      [[ "$current" == "127.0.0.1:$port" ]] || die "proxy setting did not apply (got: $current)"
+      ok "Device proxy set to 127.0.0.1:$port (adb reverse active)"
+      if rev_is_listening "$port" 127.0.0.1; then ok "Host Burp proxy on 127.0.0.1:$port is listening"; else warn "Host port $port is not listening yet; start Burp with: android-lab burp"; fi
+      info "Tip: some apps ignore the global proxy; if traffic is missing, use a proxy-aware app or Frida hooks. Flutter/React Native apps may need extra routing."
+      ;;
+    off)
+      "$ADB" -s "$ANDROID_SERIAL" reverse --remove "tcp:$port" >/dev/null 2>&1 || true
+      "$ADB" -s "$ANDROID_SERIAL" shell settings put global http_proxy :0 >/dev/null
+      local current; current="$("$ADB" -s "$ANDROID_SERIAL" shell settings get global http_proxy 2>/dev/null | tr -d '\r\n')"
+      ok "Device proxy cleared (settings value: ${current:-:0}) and adb reverse removed"
+      ;;
+    status)
+      local current rev
+      current="$("$ADB" -s "$ANDROID_SERIAL" shell settings get global http_proxy 2>/dev/null | tr -d '\r\n' || true)"
+      rev="$("$ADB" -s "$ANDROID_SERIAL" reverse --list 2>/dev/null || true)"
+      info "Device global http_proxy: ${current:-'(unset)'}"
+      info "adb reverse: ${rev:-'(none)'}"
+      if rev_is_listening "$port" 127.0.0.1; then ok "Host Burp port $port is listening"; else warn "Host Burp port $port is not listening"; fi
+      # Best-effort device-side TCP connect test through adb reverse (toybox nc).
+      local probe
+      probe="$("$ADB" -s "$ANDROID_SERIAL" shell "if command -v nc >/dev/null 2>&1; then printf '' | nc -w 2 127.0.0.1 $port >/dev/null 2>&1; echo \$?; else echo NO_NC; fi" 2>/dev/null | tr -d '\r\n' || true)"
+      if [[ "$probe" == "0" ]]; then
+        ok "Device -> 127.0.0.1:$port TCP connect through adb reverse works"
+      elif [[ "$probe" == "NO_NC" ]]; then
+        info "Device-side nc not available; cannot run automatic loopback connect test"
+      else
+        warn "Device could not connect to 127.0.0.1:$port through adb reverse (nc rc=${probe:-empty}). Is adb reverse active and Burp listening?"
+      fi
+      ;;
+    *) die "usage: android-lab proxy on|off|status" ;;
+  esac
+}
+
+# --------------------------------------------------------------------------- Frida
+ensure_frida_tools() {
+  mkdir -p "$REV_CACHE_DIR"
+  if [[ ! -x "$FRIDA_VENV/bin/frida" ]]; then
+    info "Installing frida-tools into $FRIDA_VENV ..."
+    if command -v uv >/dev/null 2>&1; then
+      uv venv --python 3 "$FRIDA_VENV" >/dev/null
+      uv pip install --python "$FRIDA_VENV/bin/python" frida-tools
+    else
+      python3 -m venv "$FRIDA_VENV"
+      "$FRIDA_VENV/bin/pip" install -q --upgrade pip
+      "$FRIDA_VENV/bin/pip" install -q frida-tools
+    fi
+  fi
+  [[ -x "$FRIDA_VENV/bin/frida" ]] || die "frida-tools installation failed (no $FRIDA_VENV/bin/frida)"
+}
+
+cmd_frida() {
+  local action="${1:-start}"
+  [[ $# -gt 0 ]] && shift || true
+  need_adb
+  case "$action" in
+    start)
+      ensure_frida_tools
+      device_online || die "Device $ANDROID_SERIAL is not online (run: android-lab up)"
+      ensure_root || warn "Continuing without root adbd; frida-server may lack permissions for some apps"
+      local frida_bin="$FRIDA_VENV/bin/frida" version abi arch
+      version="$("$frida_bin" --version | tr -d '\r\n ')"
+      abi="$("$ADB" -s "$ANDROID_SERIAL" shell getprop ro.product.cpu.abi 2>/dev/null | tr -d '\r\n ')"
+      case "$abi" in
+        x86_64) arch="x86_64" ;;
+        x86) arch="x86" ;;
+        arm64-v8a) arch="arm64" ;;
+        armeabi-v7a|armeabi) arch="arm" ;;
+        *) die "unsupported device ABI for frida-server: ${abi:-unknown}" ;;
+      esac
+      mkdir -p "$FRIDA_SERVER_DIR" "$LOGS_DIR"
+      local xzfile="$FRIDA_SERVER_DIR/frida-server-${version}-android-${arch}.xz"
+      local binfile="$FRIDA_SERVER_DIR/frida-server-${version}-android-${arch}"
+      if [[ ! -s "$binfile" ]]; then
+        info "Downloading frida-server $version for android-$arch ..."
+        curl -fsSL --retry 2 --connect-timeout 20 -o "$xzfile" "https://github.com/frida/frida/releases/download/${version}/frida-server-${version}-android-${arch}.xz" \
+          || die "failed to download frida-server $version (android-$arch)"
+        if command -v xz >/dev/null 2>&1; then
+          xz -dc "$xzfile" > "$binfile"
+        else
+          python3 - "$xzfile" "$binfile" <<'PY'
+import lzma, shutil, sys
+with lzma.open(sys.argv[1], "rb") as src, open(sys.argv[2], "wb") as dst:
+    shutil.copyfileobj(src, dst)
+PY
+        fi
+        chmod +x "$binfile"
+      fi
+      info "Pushing frida-server to $FRIDA_SERVER_PATH ..."
+      "$ADB" -s "$ANDROID_SERIAL" push "$binfile" "$FRIDA_SERVER_PATH" >/dev/null
+      "$ADB" -s "$ANDROID_SERIAL" shell "chmod 755 $FRIDA_SERVER_PATH; pkill -f frida-server 2>/dev/null || true" >/dev/null 2>&1 || true
+      "$ADB" -s "$ANDROID_SERIAL" shell "nohup $FRIDA_SERVER_PATH >/data/local/tmp/frida-server.log 2>&1 &" >/dev/null 2>&1 || true
+      sleep 2
+      if "$ADB" -s "$ANDROID_SERIAL" shell pidof frida-server >/dev/null 2>&1; then
+        ok "frida-server running on device (version $version, android-$arch)"
+      else
+        warn "frida-server process not found; device log:"
+        "$ADB" -s "$ANDROID_SERIAL" shell "cat /data/local/tmp/frida-server.log 2>/dev/null | tail -n 20" >&2 || true
+        die "frida-server did not start"
+      fi
+      local fp_ok=0 i
+      for i in 1 2 3 4 5 6 7 8 9 10; do
+        if "$FRIDA_VENV/bin/frida-ps" -U >/tmp/android-lab-frida-ps.txt 2>/tmp/android-lab-frida-ps.err; then
+          fp_ok=1
+          break
+        fi
+        sleep 1
+      done
+      if [[ "$fp_ok" == 1 ]]; then
+        ok "frida-ps -U works ($(wc -l < /tmp/android-lab-frida-ps.txt | tr -d ' ') processes listed)"
+      else
+        warn "frida-ps -U failed:"
+        tail -n 10 /tmp/android-lab-frida-ps.err >&2 || true
+        die "host could not connect to frida-server"
+      fi
+      info "Frida CLI: $FRIDA_VENV/bin/frida -U -f <package> -l scripts/android/frida_java_trace.js"
+      ;;
+    status)
+      if [[ -x "$FRIDA_VENV/bin/frida" ]]; then ok "frida-tools: $("$FRIDA_VENV/bin/frida" --version 2>/dev/null || echo installed)"; else info "frida-tools not installed (run: android-lab frida)"; fi
+      device_online || { warn "Device $ANDROID_SERIAL is offline"; return 1; }
+      if "$ADB" -s "$ANDROID_SERIAL" shell pidof frida-server >/dev/null 2>&1; then
+        ok "frida-server running on device"
+        if [[ -x "$FRIDA_VENV/bin/frida-ps" ]]; then
+          "$FRIDA_VENV/bin/frida-ps" -U >/dev/null 2>&1 && ok "frida-ps -U connection works" || warn "frida-ps -U connection failed"
+        fi
+      else
+        info "frida-server is not running (start: android-lab frida)"
+      fi
+      ;;
+    stop)
+      device_online || { warn "Device $ANDROID_SERIAL is offline"; return 0; }
+      "$ADB" -s "$ANDROID_SERIAL" shell "pkill -f frida-server 2>/dev/null || true" >/dev/null 2>&1 || true
+      ok "frida-server stopped"
+      ;;
+    *) die "usage: android-lab frida [start|status|stop]" ;;
+  esac
+}
+
+# --------------------------------------------------------------------------- install APK
+cmd_install() {
+  local apk="" launch=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --launch) launch=1; shift ;;
+      -h|--help) usage; exit 0 ;;
+      -*) die "unknown install option: $1" ;;
+      *) [[ -z "$apk" ]] || die "install takes one APK"; apk="$1"; shift ;;
+    esac
+  done
+  [[ -n "$apk" ]] || die "usage: android-lab install <apk> [--launch]"
+  [[ -f "$apk" ]] || die "APK not found: $apk"
+  need_adb
+  device_online || die "Device $ANDROID_SERIAL is not online (run: android-lab up)"
+  info "Installing $apk ..."
+  "$ADB" -s "$ANDROID_SERIAL" install -r "$apk"
+  ok "APK installed"
+  if [[ "$launch" == 1 ]]; then
+    local aapt2 pkg
+    aapt2="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1 || true)"
+    pkg=""
+    if [[ -n "$aapt2" && -x "$aapt2" ]]; then
+      pkg="$("$aapt2" dump packagename "$apk" 2>/dev/null | head -1 | tr -d '\r\n' || true)"
+    fi
+    [[ -n "$pkg" ]] || die "installed, but could not determine package name (no aapt2 or bad APK); launch manually"
+    info "Launching $pkg ..."
+    if ! "$ADB" -s "$ANDROID_SERIAL" shell monkey -p "$pkg" -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; then
+      warn "monkey launch failed; try: adb -s $ANDROID_SERIAL shell am start -n $pkg/.MainActivity"
+    fi
+  fi
+  local current; current="$("$ADB" -s "$ANDROID_SERIAL" shell settings get global http_proxy 2>/dev/null | tr -d '\r\n' || true)"
+  if [[ "$current" != *":$BURP_PROXY_PORT"* ]]; then
+    info "Reminder: proxy is currently '${current:-unset}'. Run: android-lab proxy on"
+  fi
+}
+
+# --------------------------------------------------------------------------- down
+stop_burp_process() {
+  if [[ -f "$BURP_PID_FILE" ]]; then
+    local pid; pid="$(cat "$BURP_PID_FILE" 2>/dev/null || true)"
+    if pid_is_burp "$pid" && kill -0 "$pid" 2>/dev/null; then
+      info "Stopping wrapper-started Burp (PID $pid)..."
+      kill -- "-$pid" 2>/dev/null || kill "$pid" 2>/dev/null || true
+      sleep 1
+    else
+      info "Burp PID file is stale or not a Burp process; leaving any manually launched Burp alone."
+    fi
+    rm -f "$BURP_PID_FILE"
+  else
+    info "No wrapper-started Burp PID file; leaving any manually launched Burp alone."
+  fi
+}
+
+cmd_down() {
+  local do_emu=1 do_burp=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --emulator-only) do_burp=0; shift ;;
+      --burp-only) do_emu=0; shift ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "unknown down option: $1" ;;
+    esac
+  done
+  if [[ "$do_emu" == 1 ]]; then
+    need_adb
+    if device_online; then
+      info "Stopping frida-server (if running)..."
+      "$ADB" -s "$ANDROID_SERIAL" shell "pkill -f frida-server 2>/dev/null || true" >/dev/null 2>&1 || true
+      info "Stopping emulator $ANDROID_SERIAL ..."
+      "$ADB" -s "$ANDROID_SERIAL" emu kill >/dev/null 2>&1 || true
+      sleep 2
+    fi
+    if [[ -f "$EMU_PID_FILE" ]]; then
+      local pid; pid="$(cat "$EMU_PID_FILE" 2>/dev/null || true)"
+      if pid_is_emulator "$pid" && kill -0 "$pid" 2>/dev/null; then
+        kill "$pid" 2>/dev/null || true
+      fi
+      rm -f "$EMU_PID_FILE"
+    fi
+    ok "Emulator stop requested"
+  fi
+  if [[ "$do_burp" == 1 ]]; then
+    stop_burp_process
+  fi
+  ok "Done. Burp project and certificates are preserved under $REV_STATE_DIR and $BURP_PROJECTS_DIR."
+}
+
+# --------------------------------------------------------------------------- dispatch
+[[ $# -ge 1 ]] || { usage; exit 1; }
+cmd="$1"; shift
+case "$cmd" in
+  doctor) cmd_doctor "$@" ;;
+  setup-avd) cmd_setup_avd "$@" ;;
+  up) cmd_up "$@" ;;
+  root) cmd_root "$@" ;;
+  status) cmd_status "$@" ;;
+  burp) cmd_burp "$@" ;;
+  burp-ca) cmd_burp_ca "$@" ;;
+  cert) cmd_cert "$@" ;;
+  proxy) cmd_proxy "$@" ;;
+  frida) cmd_frida "$@" ;;
+  install) cmd_install "$@" ;;
+  down) cmd_down "$@" ;;
+  help|-h|--help) usage ;;
+  *) warn "unknown command: $cmd"; usage; exit 1 ;;
+esac

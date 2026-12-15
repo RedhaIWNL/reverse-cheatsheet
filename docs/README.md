@@ -39,7 +39,8 @@ The repository is organized as a field manual. Read it in order, or jump straigh
 | Page | Contents |
 |---|---|
 | [Scripts index](../scripts/README.md) | Every script, what it does, exact usage, dependencies |
-| [Mandatory write-ups](writeups.md) | 60 live write-ups and technique articles grouped by trick, with a one-line takeaway each |
+| [Automation lab](../automation/README.md) | Local wrappers: `ghidra-auto`, `ghidra-decompile`, `gdb-rev` (pwndbg + TUI), `android-lab` (rootable AVD + Burp + system CA + proxy + Frida) |
+| [Write-up library](writeups.md) | 96 live write-ups and technique articles grouped by trick, with a one-line takeaway each |
 | [Tools, docs and practice](resources.md) | Official documentation, tool repositories, cheat sheets, books, practice platforms |
 
 ## Conventions used in this manual

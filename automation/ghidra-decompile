@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# ghidra-decompile - headless batch export of decompiled C, function list, and strings.
+#
+# Thin wrapper around `ghidra-auto --headless --decompile`. Reuses the binary's
+# existing project when present; otherwise imports and analyzes it first.
+
+set -euo pipefail
+SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || echo "${BASH_SOURCE[0]}")"
+SCRIPT_DIR="$(cd "$(dirname "$SELF")" && pwd)"
+
+exec "$SCRIPT_DIR/ghidra-auto" --headless --decompile "$@"

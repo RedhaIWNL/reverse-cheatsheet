@@ -236,7 +236,7 @@ If the binary prints success inside `main` rather than a separate `win()`, find 
 | [Hackers Odyssey CTF Rusty Rev 1 (sb418)](https://sb418.net/ctfs/writeups/2023-01-15_hackers-odyssey-ctf/rusty-rev-1/) | Symbolic argv in a Rust checker, stdout predicate, and `eval_upto(..., cast_to=bytes, n=3)` for candidates. |
 | [hxp 36C3 md15](https://hxp.io/blog/70/hxp-36C3-CTF-md15/) | Hiding code in `.init_array` past the segment limit and weakening MD5 rounds; invert the weakened hash with Z3. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

@@ -234,7 +234,7 @@ What else to check when these fail:
 | [HackDay 2025 Rusty Rev (frereit)](https://frereit.de/hackday_rusty_rev/) | Recover 23 position-specific S-boxes and invert them to unmask hardcoded checker data. |
 | [Rust Tickler 3 — Huntress CTF 2025 (XeroExecute)](https://xeroexecute.github.io/posts/rusttickler3/) | Follow staged Rust reversing into a custom PRNG-based XOR keystream and an AES-256-CBC layer. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

@@ -242,7 +242,7 @@ This validation step catches 90% of transcription errors (off-by-one, wrong endi
 | [HackDay 2025 Rusty Rev (frereit)](https://frereit.de/hackday_rusty_rev/) | Rehydrate stripped Rust symbols, bypass `/proc` anti-debug, recover 23 position-specific S-boxes, then invert them. |
 | [Google CTF 2023 oldschool](https://w0y.at/writeup/2023/07/18/google-ctf-2023-oldschool.html) | Combine angr's `call_state` with dynamic tracing (Symbion/avatar2) when symbolic exploration hits `ptrace` anti-debug. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

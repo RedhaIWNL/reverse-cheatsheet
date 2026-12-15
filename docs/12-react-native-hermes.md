@@ -184,7 +184,7 @@ If the app is a CTF challenge and you only need the flag, check whether the bund
 | [Reverse Engineering and Instrumenting React Native Apps (Pilfer)](https://pilfer.github.io/mobile-reverse-engineering/react-native/reverse-engineering-and-instrumenting-react-native-apps/) | Tour of the Hermes toolchain (`hermes-dec`, `hbctool`, `hermes_rs`, `heresy`) and runtime instrumentation techniques. |
 | [Exposition — idekCTF 2025 (Luca Palumbo)](https://lucapalumbo.xyz/writeup/exposition-idekctf/) | Hermes v96 bundle → `hermes-dec` → locate logic via UI strings → 8×8 Lights Out (GF(2)) → RC4 decryption with a key built from app parameters. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

@@ -176,6 +176,7 @@ See [templates/challenge-log.md](../templates/challenge-log.md) for a notes form
 
 ## 5. Further reading
 
+- [Automation lab](../automation/README.md) — local wrappers for Ghidra auto-load/decompile, pwndbg+TUI GDB sessions, and a rootable Android AVD + Burp + Frida lab.
 - [Scripts index](../scripts/README.md) — all tools with examples.
 - [Tools, docs and practice](resources.md) — official docs for pyelftools, capstone, unicorn, r2pipe, pwntools, angr, Z3, Triton, Frida.
 - [Custom VMs](08-custom-vm.md) — using Unicorn/Z3/angr on lifted bytecode.

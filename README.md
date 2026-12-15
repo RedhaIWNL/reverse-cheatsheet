@@ -6,9 +6,9 @@
 
 A practical, offline-first reverse engineering playbook for CTF players. Everything lives in plain Markdown and standalone scripts: read the guides directly on GitHub, clone the repo, and run the tools from your terminal.
 
-**15 chapters** · **29 standalone scripts** · **96 verified write-ups** · **12 reference lists** · **30 automated tests**
+**15 chapters** · **29 standalone scripts** · **4 local automation commands** · **96 verified write-ups** · **12 reference lists** · **30 automated tests**
 
-[Start in 5 minutes](docs/00-start-here.md) · [On-site checklist](docs/01-onsite-checklist.md) · [Manual index](docs/README.md) · [Scripts](scripts/README.md) · [Write-ups](docs/writeups.md) · [Tools & practice](docs/resources.md)
+[Start in 5 minutes](docs/00-start-here.md) · [On-site checklist](docs/01-onsite-checklist.md) · [Manual index](docs/README.md) · [Scripts](scripts/README.md) · [Automation lab](automation/README.md) · [Write-ups](docs/writeups.md) · [Tools & practice](docs/resources.md)
 
 ---
 
@@ -165,6 +165,21 @@ A complete example is in [`templates/fsm_example.json`](templates/fsm_example.js
 
 ---
 
+## Local automation lab
+
+The [`automation/`](automation/README.md) folder contains optional machine wrappers for the repetitive parts. Install them with `automation/install.sh` (symlinks into `~/.local/bin`, config in `~/.config/rev-automation/config.env`):
+
+| Command | What it automates |
+|---|---|
+| [`ghidra-auto`](automation/ghidra-auto) | Imports a binary into a hash-keyed Ghidra project, pre-analyzes it headlessly, then opens the project. Re-running reuses the project; `--decompile` exports `decompiled.c`, `functions.txt`, `strings.txt`. |
+| [`ghidra-decompile`](automation/ghidra-decompile) | Headless batch export wrapper around `ghidra-auto --headless --decompile`. |
+| [`gdb-rev`](automation/gdb-rev) | Starts GDB with pwndbg (already installed) and TUI, loads the repo's `rev-*` helpers, stops at `main`/`entry`, supports `--attach`, `--core`, `--plain`, and batch `-ex` commands. |
+| [`android-lab`](automation/android-lab) | Rootable Android 13 AVD + Burp Suite proxy listener + Burp CA as a system CA + `adb reverse` proxy + matching `frida-server`. Commands: `doctor`, `setup-avd`, `up`, `burp`, `cert`, `proxy`, `frida`, `install`, `status`, `down`. |
+
+Why a rootable AVD instead of Genymotion: Play Store AVDs cannot use `adb root` or a writable system CA store, and Genymotion on this machine has no deployed/licensed device. `android-lab setup-avd` downloads the `google_apis` API 33 x86_64 image and creates `rev-root`; Genymotion is left untouched. See [automation/README.md](automation/README.md) for the full workflow, network diagram, notes, and troubleshooting.
+
+---
+
 ## What the chapters cover
 
 | # | Chapter | Highlights |
@@ -242,6 +257,16 @@ python3 -m unittest discover -s tests -v
 │   ├── 00-start-here.md ... 14-automation.md
 │   ├── writeups.md               # 96 verified write-ups
 │   └── resources.md              # tools, docs, practice
+├── automation/                   # local rev-automation wrappers
+│   ├── README.md                 # setup, workflow, troubleshooting
+│   ├── install.sh                # symlink wrappers + create config
+│   ├── ghidra-auto               # hash-keyed Ghidra project auto-load
+│   ├── ghidra-decompile          # headless decompile/functions/strings export
+│   ├── gdb-rev                   # pwndbg + TUI GDB wrapper
+│   ├── android-lab               # rootable AVD + Burp + system CA + proxy + Frida
+│   ├── ghidra_scripts/           # Jython export script for Ghidra headless
+│   ├── lib/common.sh             # shared shell helpers
+│   └── config.example.env        # documented configuration defaults
 ├── scripts/                      # 29 tested scripts
 │   ├── README.md                 # script index + examples
 │   ├── revkit/                   # shared helpers

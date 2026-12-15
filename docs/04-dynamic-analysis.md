@@ -352,7 +352,7 @@ Break on output (`catch syscall write`, `rev-write-bp`) or at `puts`/`printf`, d
 | [Schizo Crackme (0xh4ty)](https://0xh4ty.github.io/posts/schizo-crackme-writeup-a-reverse-engineering-deep-dive.html) | Break before `main` to catch `.init_array` anti-debug, then dump the embedded `.so` just before it is unlinked. |
 | [hxp PwnThyBytes CTF 2019](https://hxp.io/blog/60/PwnThyBytes-CTF-2019-writeups/) | Dump the unpacked image after the packer stub reaches its first `write` syscall. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

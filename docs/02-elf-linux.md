@@ -298,7 +298,7 @@ Then reopen `dumped.bin` as a raw binary in Ghidra (base `0x400000`) or inspect 
 | [Schizo Crackme (0xh4ty)](https://0xh4ty.github.io/posts/schizo-crackme-writeup-a-reverse-engineering-deep-dive.html) | Break before `main` for `.init_array` anti-debug, dump an embedded shared object before it is unlinked, then reverse the staged validator. |
 | [SECCON 2022 eguite](https://allthingsreversed.io/20221113-seccon-2022-eguite.html) | Rust `eframe` validator found via a success string; dump the flag with `dump binary memory` and model the XOR/arithmetic relations in Z3. |
 
-More links in [Mandatory write-ups](writeups.md).
+More links in [Write-up library](writeups.md).
 
 ---
 

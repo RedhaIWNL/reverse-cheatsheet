@@ -226,7 +226,7 @@ For Lights Out-style checks (toggling cells in a grid), do not BFS the 2^N state
 | [CTFtime writeup 21863](https://ctftime.org/writeup/21863) | Parse ~1000 move/dead-end function snippets into a `networkx.DiGraph`, then shortest-path START to GOAL; offsets map to flag digits. |
 | [Exposition, idekCTF 2025](https://lucapalumbo.xyz/writeup/exposition-idekctf/) | Hermes bundle → UI strings → 8×8 Lights Out solved with GF(2) Gaussian elimination → RC4 segment decryption. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

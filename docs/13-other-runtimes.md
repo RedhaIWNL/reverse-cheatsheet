@@ -313,7 +313,7 @@ lldb ./binary
 | [HTB FlappyFlopper (d3vn0mi)](https://d3vn0mi.com/blog/htb-challenge-flappyflopper/) | Unity IL2CPP: hand-built metadata parser, apply relocations, flag built from 28 single-char string literals via metadata-usage tokens; real score gate was 999. |
 | [Braeker CTF 2024 Mach-O (intrigus)](https://intrigus.org/research/2024/03/03/braeker-ctf-2024-injecting-commands-writeup/) | Malformed Mach-O load commands; entry in `LC_UNIXTHREAD`; skip `ptrace` anti-debug by starting Unicorn at `entry+2` and dumping flag fragments from `cmp` hooks. |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 

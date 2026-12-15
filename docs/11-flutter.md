@@ -209,7 +209,7 @@ Use TLS interception only on apps you own or are explicitly authorized to test (
 | [Backdrop (Khalil Ammar)](https://khalilammar.me/writeups/backdrop-securinets-quals/) | x86_64-only Flutter APK: disable Impeller via `getFlutterShellArgs()` smali + manifest, then Frida-fake clock and signature methods. |
 | [Insomni'hack 2022 Herald (sahuang)](https://sekai.team/blog/insomni-hack-teaser-2022/herald) | Not Flutter, but the same "cross-platform runtime" lesson: Hermes bytecode patched via `hbctool` to flip the auth check. See [Hermes](12-react-native-hermes.md). |
 
-More in [Mandatory write-ups](writeups.md).
+More in [Write-up library](writeups.md).
 
 ---
 
