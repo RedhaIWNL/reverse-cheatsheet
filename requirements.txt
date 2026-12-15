@@ -1,0 +1,8 @@
+# Optional Python dependencies for scripts and tests (Python 3.10+; tested on 3.12 and 3.14).
+# Core scripts otherwise use only the standard library.
+pyelftools==0.33
+capstone==5.0.9
+z3-solver==5.5.0.0
+unicorn==2.1.4
+pycryptodome==4.8.0
+sympy==1.14.0

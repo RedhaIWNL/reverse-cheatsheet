@@ -1,0 +1,28 @@
+# Local environments
+.venv/
+.venv-*/
+venv/
+
+# Python caches / test artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Editor / OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Local challenge scratch and patch backups
+/work/
+/solves/
+*.bak
+*.bak.[0-9]*
+site/

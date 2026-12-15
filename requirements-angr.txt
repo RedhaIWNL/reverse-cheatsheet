@@ -1,0 +1,3 @@
+# angr for scripts/symbolic/angr_harness.py and the angr tests.
+# Python 3.10-3.13 recommended (tested with Python 3.12 and angr 10.0.8).
+angr==10.0.8

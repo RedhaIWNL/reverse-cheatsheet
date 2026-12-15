@@ -1,0 +1,23 @@
+{
+  "_comment": "Example state-machine flag checker: path spells flag{fsm_123}. Replace with transitions lifted from the target.",
+  "start": "S",
+  "accept": ["WIN"],
+  "alphabet": "flag{}_abcdefghijklmnopqrstuvwxyz0123456789",
+  "transitions": {
+    "S": {"f": "A", "x": "DEAD"},
+    "A": {"l": "B", "x": "DEAD"},
+    "B": {"a": "C", "x": "DEAD"},
+    "C": {"g": "D", "x": "DEAD"},
+    "D": {"{": "E", "x": "DEAD"},
+    "E": {"f": "E1", "x": "DEAD"},
+    "E1": {"s": "E2"},
+    "E2": {"m": "E3"},
+    "E3": {"_": "E4"},
+    "E4": {"1": "E5"},
+    "E5": {"2": "E6"},
+    "E6": {"3": "E7"},
+    "E7": {"}": "WIN"},
+    "DEAD": {"f": "DEAD", "x": "DEAD"}
+  },
+  "reject": ["DEAD"]
+}
