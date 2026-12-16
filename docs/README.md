@@ -24,6 +24,12 @@ The repository is organized as a field manual. Read it in order, or jump straigh
 | [08 · Custom VMs and lifting](08-custom-vm.md) | Recognizing dispatch loops, lifting bytecode to Python, symbolic bytecode, emulator templates | `vm_template.py`, `unicorn_emulate.py`, `z3_recipes.py` |
 | [09 · Crypto inside reversing](09-crypto-in-re.md) | XOR, custom ciphers, TEA/XTEA, RC4, LCG/MT19937, RSA attacks, white-box shortcuts | `xor_toolkit.py`, `classic.py`, `stream_ciphers.py`, `prng.py`, `rsa_attacks.py`, `auto_decode.py`, `basex.py` |
 
+## Side channels
+
+| Chapter | What it covers | Scripts |
+|---|---|---|
+| [15 · Side-channel and timing attacks](15-side-channel-timing.md) | Early-exit timing oracles, instruction-count/VM-step oracles, robust timing statistics, byte-by-byte prefix recovery, cache/power/fault notes | `timing_stats.py`, `timing_oracle.py`, `prefix_timing.py`, `metric_oracle.py` |
+
 ## Mobile and non-ELF runtimes
 
 | Chapter | What it covers | Scripts |

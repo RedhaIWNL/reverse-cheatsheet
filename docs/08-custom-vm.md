@@ -85,7 +85,7 @@ To adapt it:
 2. Update `disassemble` for variable-length operands (e.g., 16-bit immediates, register indices packed in a byte).
 3. Implement each handler in `run`. Match wrap width via `MASK` or per-register masks.
 4. Add `LOAD`/`STORE` for virtual memory, calls/returns, flags, and encrypted bytecode fetch as needed.
-5. If the VM halts on failure early (non-constant-time), add a trace log and count steps; this can become a side-channel oracle (see Gynvael's write-up below).
+5. If the VM halts on failure early (non-constant-time), add a trace log and count steps; this can become a side-channel oracle (see Gynvael's write-up below, and [`metric_oracle.py`](../scripts/sidechannel/metric_oracle.py) in [Side-channel and timing attacks](15-side-channel-timing.md)).
 
 > [!NOTE]
 > `vm_template.py` packs several operations into a compact stack VM for readability. Real VMs often use three-address instructions and fixed-size structs. Keep the `Insn` dataclass and split operand decoding into `decode_operands(opcode, code, pc)`; the search/emulation skeleton stays the same.

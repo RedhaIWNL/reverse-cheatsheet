@@ -86,7 +86,7 @@ Once you have looked at `main` or the first serious function, classify the check
 | What you see | What it usually is | Best first move | Script / chapter |
 |---|---|---|---|
 | `strcmp`, `strncmp`, `memcmp` with input | Direct comparison oracle | Hook it and print both arguments | `hook_strcmp.c`, `ltrace`, [Dynamic](04-dynamic-analysis.md) |
-| Characters checked one by one with early exit | Prefix oracle or FSM | Side channel or model the graph | `fsm_crack.py`, [Graphs](07-graph-maze-fsm.md) |
+| Characters checked one by one with early exit | Prefix oracle or FSM | Confirm timing/instruction-count leak and recover byte by byte, or model the graph | `prefix_timing.py`, `metric_oracle.py`, `fsm_crack.py`, [Side channels](15-side-channel-timing.md) |
 | Loop with add/xor/mul/rotate per byte | Byte-wise constraints | Lift to Z3 BitVecs | `z3_recipes.py`, [Symbolic](06-symbolic-execution.md) |
 | Large sums / matrix / linear equations | Linear system | Z3 `Int` + modular equations | `z3_linear_mod.py`, [Symbolic](06-symbolic-execution.md) |
 | Switch on characters, states, or opcodes | State machine / graph / VM | Extract transitions; BFS or lift | `fsm_crack.py`, `vm_template.py` |

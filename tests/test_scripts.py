@@ -167,8 +167,36 @@ class BaseCase(unittest.TestCase):
             return 0;
         }
         """
+        timing_c = """
+        #include <stdio.h>
+        #include <string.h>
+        #include <unistd.h>
+        int main(int argc, char **argv) {
+            const char *secret = "flag{abc}";
+            const char *s = argc > 1 ? argv[1] : "";
+            size_t n = strlen(s);
+            for (size_t i = 0; i < n && i < 9; i++) {
+                if (s[i] != secret[i]) return 1;
+                usleep(3000);
+            }
+            return (n == 9) ? 0 : 1;
+        }
+        """
+        metric_c = """
+        #include <stdio.h>
+        #include <string.h>
+        int main(int argc, char **argv) {
+            const char *secret = "flag{abc}";
+            const char *s = argc > 1 ? argv[1] : "";
+            int m = 0;
+            while (s[m] && m < 9 && s[m] == secret[m]) m++;
+            printf("steps=%d\\n", 3 + 17 * m);
+            return 0;
+        }
+        """
         files = {
             "argv_checker.c": argv_c, "stdin_checker.c": stdin_c, "emu_fixture.c": emu_c, "cmp_test.c": cmp_c,
+            "timing_checker.c": timing_c, "metric_checker.c": metric_c,
         }
         for name, src in files.items():
             (cls.tmp / name).write_text(textwrap.dedent(src))
@@ -177,6 +205,8 @@ class BaseCase(unittest.TestCase):
             "stdin_checker": ["gcc", "-O0", "-g", "-no-pie", "-fno-stack-protector", "-o", str(cls.tmp / "stdin_checker"), str(cls.tmp / "stdin_checker.c")],
             "emu_fixture": ["gcc", "-O0", "-g", "-no-pie", "-fno-stack-protector", "-fcf-protection=none", "-o", str(cls.tmp / "emu_fixture"), str(cls.tmp / "emu_fixture.c")],
             "cmp_test": ["gcc", "-O0", "-no-pie", "-o", str(cls.tmp / "cmp_test"), str(cls.tmp / "cmp_test.c")],
+            "timing_checker": ["gcc", "-O0", "-no-pie", "-o", str(cls.tmp / "timing_checker"), str(cls.tmp / "timing_checker.c")],
+            "metric_checker": ["gcc", "-O0", "-no-pie", "-o", str(cls.tmp / "metric_checker"), str(cls.tmp / "metric_checker.c")],
         }
         for key, cmd in builds.items():
             p = subprocess.run(cmd, capture_output=True, text=True)
@@ -600,6 +630,135 @@ class TestDynamic(BaseCase):
         r = run("dynamic/unicorn_emulate.py", fixture, "--symbol", "crash", "--json")
         self.assertEqual(r.returncode, 1)
         self.assertEqual(json.loads(r.stdout)["status"], "memory-fault")
+
+
+class TestSideChannel(BaseCase):
+    def test_timing_stats(self):
+        sys.path.insert(0, str(SCRIPTS / "sidechannel"))
+        import timing_stats as ts
+        p = ts.student_t_two_sided_p(2.228, 10)
+        self.assertGreater(p, 0.045)
+        self.assertLess(p, 0.055)
+        a = [10, 11, 12, 13, 14, 10, 11, 12, 13, 14]
+        b = [1, 2, 1, 2, 1, 2, 1, 2, 1, 2]
+        report = ts.compare_groups(a, b)
+        self.assertIn("A is slower", report["verdict"])
+        self.assertLess(report["mann_whitney"]["p_value"], 0.05)
+        self.assertLess(report["welch"]["p_value"], 0.05)
+        self.assertEqual(ts.mann_whitney_u([5, 5, 5], [5, 5, 5])["p_value"], 1.0)
+        fa = self.tmp / "timing_a.txt"
+        fb = self.tmp / "timing_b.txt"
+        fa.write_text("\n".join(str(x) for x in a) + "\n")
+        fb.write_text("\n".join(str(x) for x in b) + "\n")
+        r = run("sidechannel/timing_stats.py", "describe", fa, fb, "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = json.loads(r.stdout)
+        self.assertEqual(d["results"][0]["stats"]["median"], 12.0)
+        self.assertEqual(d["results"][0]["stats"]["n"], 10)
+        r = run("sidechannel/timing_stats.py", "compare", fa, fb, "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        d = json.loads(r.stdout)
+        self.assertIn("A is slower", d["verdict"])
+        self.assertLess(d["mann_whitney"]["p_value"], 0.05)
+        self.assertIn("bootstrap_ci", d)
+
+    def test_timing_oracle_and_prefix_attack(self):
+        if not HAVE_GCC:
+            self.skipTest("gcc not available")
+        checker = self.bin["timing_checker"]
+        cmd = f"{checker} {{input}}"
+        r = run("sidechannel/timing_oracle.py", "measure", "--cmd", cmd, "--input", "flag{abc}",
+                "--samples", "3", "--warmup", "1", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        d = json.loads(r.stdout)
+        self.assertEqual(d["stats"]["n"], 3)
+        self.assertEqual(len(d["samples_ns"]), 3)
+        self.assertGreater(d["stats"]["median"], 10_000_000)
+        # stdin mode with a command that has no placeholder.
+        r = run("sidechannel/timing_oracle.py", "measure", "--cmd", "cat", "--stdin", "--input", "hi",
+                "--samples", "2", "--warmup", "0", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertEqual(json.loads(r.stdout)["stats"]["n"], 2)
+        # Interleaved A/B comparison should detect the clear timing gap.
+        r = run("sidechannel/timing_oracle.py", "compare", "--cmd", cmd, "--a", "flag{abc}", "--b", "x",
+                "--samples", "5", "--warmup", "1", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        d = json.loads(r.stdout)
+        self.assertIn("A is slower", d["verdict"])
+        self.assertLess(d["mann_whitney"]["p_value"], 0.05)
+        self.assertGreater(d["diff_median"], 5_000_000)
+        # Candidate ranking: longer matching prefix is slower.
+        cands = self.tmp / "timing_cands.txt"
+        cands.write_text("x\nfl\nflag\n")
+        r = run("sidechannel/timing_oracle.py", "rank", "--cmd", cmd, "--candidates-file", cands,
+                "--samples", "3", "--warmup", "1", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        d = json.loads(r.stdout)
+        self.assertEqual(d["candidates"][0]["input"], "flag")
+        self.assertGreater(d["candidates"][0]["stats"]["median"], d["candidates"][-1]["stats"]["median"])
+        # Automated byte-by-byte recovery.
+        r = run("sidechannel/prefix_timing.py", "--cmd", cmd, "--length", "9",
+                "--prefix", "flag{", "--suffix", "}", "--charset", "abc",
+                "--samples", "5", "--warmup", "1", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        d = json.loads(r.stdout)
+        self.assertEqual(d["result"], "flag{abc}")
+        self.assertEqual(bytes.fromhex(d["hex"]), b"flag{abc}")
+        self.assertEqual([p["byte"] for p in d["positions"]], [ord("a"), ord("b"), ord("c")])
+        # Timeout path must raise a clean error and not hang.
+        r = run("sidechannel/timing_oracle.py", "measure", "--cmd", "sleep {input}", "--input", "1",
+                "--timeout", "0.2", "--samples", "1", "--warmup", "0", "--json", timeout=10)
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("timed out", r.stderr.decode())
+
+    def test_metric_oracle(self):
+        if not HAVE_GCC:
+            self.skipTest("gcc not available")
+        sys.path.insert(0, str(SCRIPTS / "sidechannel"))
+        import common
+        self.assertEqual(common.parse_metric(b"", b"1,234 instructions:u\n",
+                                              regex=r"^([0-9,]+) instructions:u", source="stderr"), 1234)
+        self.assertEqual(common.parse_metric(b"junk\ninst=2,500\n", b"",
+                                              regex=r"^inst=([0-9,]+)"), 2500)
+        argv, stdin_data = common.prepare_command(
+            "prog --hex {hex} --b64 {b64} {input}", b"AB"
+        )
+        self.assertEqual(argv, [b"prog", b"--hex", b"4142", b"--b64", b"QUI=", b"AB"])
+        self.assertIsNone(stdin_data)
+        shell_cmd, _ = common.prepare_command("echo {input}", b"a b; c", shell=True)
+        self.assertEqual(shell_cmd, "echo 'a b; c'")
+        charset_file = self.tmp / "raw_charset.bin"
+        charset_file.write_bytes(b"cba")
+        self.assertEqual(common.load_charset(None, str(charset_file)), [ord("c"), ord("b"), ord("a")])
+        checker = self.bin["metric_checker"]
+        cmd = f"{checker} {{input}}"
+        regex = r"steps=([0-9]+)"
+        r = run("sidechannel/metric_oracle.py", "measure", "--cmd", cmd, "--regex", regex,
+                "--input", "flag", "--samples", "2", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        d = json.loads(r.stdout)
+        self.assertEqual(d["stats"]["median"], 71)
+        self.assertEqual(d["values"], [71, 71])
+        cands = self.tmp / "metric_cands.txt"
+        cands.write_text("x\nfl\nflag\n")
+        r = run("sidechannel/metric_oracle.py", "rank", "--cmd", cmd, "--regex", regex,
+                "--candidates-file", cands, "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        d = json.loads(r.stdout)
+        self.assertEqual(d["candidates"][0]["input"], "flag")
+        self.assertEqual(d["candidates"][0]["score"], 71)
+        r = run("sidechannel/metric_oracle.py", "recover", "--cmd", cmd, "--regex", regex,
+                "--length", "9", "--prefix", "flag{", "--suffix", "}", "--charset", "abc", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        d = json.loads(r.stdout)
+        self.assertEqual(d["result"], "flag{abc}")
+        self.assertEqual(bytes.fromhex(d["hex"]), b"flag{abc}")
+        self.assertEqual([p["byte"] for p in d["positions"]], [ord("a"), ord("b"), ord("c")])
+        r = run("sidechannel/metric_oracle.py", "recover", "--cmd", cmd, "--regex", regex,
+                "--length", "9", "--prefix", "flag{", "--suffix", "}",
+                "--charset-file", charset_file, "--json")
+        self.assertEqual(r.returncode, 0, r.stderr.decode())
+        self.assertEqual(json.loads(r.stdout)["result"], "flag{abc}")
 
 
 class TestMobileAndRuntimes(BaseCase):

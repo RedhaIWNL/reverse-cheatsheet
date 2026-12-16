@@ -6,7 +6,7 @@
 
 A practical, offline-first reverse engineering playbook for CTF players. Everything lives in plain Markdown and standalone scripts: read the guides directly on GitHub, clone the repo, and run the tools from your terminal.
 
-**15 chapters** · **29 standalone scripts** · **4 local automation commands** · **96 verified write-ups** · **12 reference lists** · **30 automated tests**
+**16 chapters** · **33 standalone scripts** · **4 local automation commands** · **96 verified write-ups** · **12 reference lists** · **31 automated tests**
 
 [Start in 5 minutes](docs/00-start-here.md) · [On-site checklist](docs/01-onsite-checklist.md) · [Manual index](docs/README.md) · [Scripts](scripts/README.md) · [Automation lab](automation/README.md) · [Write-ups](docs/writeups.md) · [Tools & practice](docs/resources.md)
 
@@ -17,8 +17,8 @@ A practical, offline-first reverse engineering playbook for CTF players. Everyth
 Most reverse engineering cheat sheets are either a list of tool names or a pile of links. This repo is the field manual I wanted on the contest floor:
 
 - **A decision path, not a wall of text.** Start with [5-minute triage](docs/00-start-here.md), identify the checker shape, then jump to the exact chapter and script.
-- **Tricks that actually solve CTF challenges.** Z3/angr patterns, graph and state-machine solvers, custom VM lifting, GDB scripts, `LD_PRELOAD` comparison hooks, Unicorn function emulation, crypto and PRNG attacks, Blutter/reFlutter on Flutter, Hermes decompilation and patching, Frida 17 patterns, modern .NET/Python/Wasm/Unity/Godot workflows.
-- **Scripts for the repetitive parts.** 23 Python tools, 4 Frida scripts, a GDB helper file, and an `LD_PRELOAD` C hook — tested end to end.
+- **Tricks that actually solve CTF challenges.** Z3/angr patterns, graph and state-machine solvers, custom VM lifting, GDB scripts, `LD_PRELOAD` comparison hooks, Unicorn function emulation, timing/instruction-count side-channel attacks, crypto and PRNG attacks, Blutter/reFlutter on Flutter, Hermes decompilation and patching, Frida 17 patterns, modern .NET/Python/Wasm/Unity/Godot workflows.
+- **Scripts for the repetitive parts.** 27 Python tools, 4 Frida scripts, a GDB helper file, and an `LD_PRELOAD` C hook — tested end to end.
 - **Curated write-ups with takeaways.** 96 live write-ups and technique articles grouped by trick, each with a one-line "what to steal" and a verified link.
 - **Current tool notes.** Frida 17 API changes, Apktool 3 breaking changes, Blutter/reFlutter/`hermes-dec`/`hbctool-cli` usage, Z3 bitvector pitfalls, modern .NET/Unity tooling — with version caveats where things move fast.
 
@@ -38,6 +38,7 @@ Most reverse engineering cheat sheets are either a list of tool names or a pile 
 | A maze, graph, or state-machine checker | [07 · Graphs, mazes and state machines](docs/07-graph-maze-fsm.md) |
 | A custom VM / bytecode interpreter | [08 · Custom VMs and lifting](docs/08-custom-vm.md) |
 | XOR, RC4, TEA, PRNG, RSA, custom ciphers | [09 · Crypto inside reversing](docs/09-crypto-in-re.md) |
+| An early-exit comparison, movfuscation, or a timing/step-count leak | [15 · Side-channel and timing attacks](docs/15-side-channel-timing.md) |
 | An Android APK, native JNI `.so`, or Frida target | [10 · Android and Frida](docs/10-android-frida.md) |
 | A Flutter APK (`libapp.so` / `libflutter.so`) | [11 · Flutter and Dart AOT](docs/11-flutter.md) |
 | A React Native bundle (`index.android.bundle`) | [12 · React Native and Hermes](docs/12-react-native-hermes.md) |
@@ -115,6 +116,15 @@ Full usage, flags, dependencies and JSON options are in [scripts/README.md](scri
 | [`dynamic/gdb_rev.gdb`](scripts/dynamic/gdb_rev.gdb) | Plain-GDB helpers: `rev-ctx`, `rev-stack`, `rev-dump`, `rev-findbyte`, `rev-write-bp`, `rev-trace-cmp` |
 | [`dynamic/hook_strcmp.c`](scripts/dynamic/hook_strcmp.c) | `LD_PRELOAD` logger for `strcmp`/`strncmp`/`memcmp`/`strstr` |
 | [`dynamic/unicorn_emulate.py`](scripts/dynamic/unicorn_emulate.py) | Call an x86-64 ELF function in Unicorn with args, mapped data, dumps, C-string output, trace and diagnostics |
+
+### Side-channel and timing
+
+| Script | One-liner |
+|---|---|
+| [`sidechannel/timing_stats.py`](scripts/sidechannel/timing_stats.py) | Robust timing summaries, Welch t-test, Mann-Whitney U, bootstrap CI; `describe`/`compare` sample files |
+| [`sidechannel/timing_oracle.py`](scripts/sidechannel/timing_oracle.py) | Local timing harness: `measure`, interleaved A/B `compare`, shuffled candidate `rank`, CPU pin + timeouts |
+| [`sidechannel/prefix_timing.py`](scripts/sidechannel/prefix_timing.py) | Automated byte-by-byte timing attack against early-exit prefix oracles with per-position significance |
+| [`sidechannel/metric_oracle.py`](scripts/sidechannel/metric_oracle.py) | Instruction-count/VM-step/printed-metric oracle (`perf stat`, patched counters) with regex parsing and `recover` |
 
 ### Android, Flutter, Hermes and other runtimes
 
@@ -199,6 +209,7 @@ Why a rootable AVD instead of Genymotion: Play Store AVDs cannot use `adb root` 
 | 12 | [React Native and Hermes](docs/12-react-native-hermes.md) | HBC header, `hermes-dec`, `hbctool-cli` vs legacy, `hermesc`, patching and re-signing, pitfalls |
 | 13 | [Other runtimes](docs/13-other-runtimes.md) | .NET/ConfuserEx/dnSpyEx, Python `.pyc`/PyInstaller/Nuitka, Java, Wasm, Lua/LuaJIT, Unity IL2CPP, Godot, PE, Mach-O |
 | 14 | [Automation and libraries](docs/14-automation.md) | Python RE stack, pyelftools/capstone/r2pipe/GDB/Ghidra snippets, script conventions, reproducible solves, safety |
+| 15 | [Side-channel and timing attacks](docs/15-side-channel-timing.md) | Early-exit timing oracles, instruction-count/VM-step oracles, robust stats and significance tests, byte-by-byte recovery, cache/power/fault notes |
 | — | [Write-up library](docs/writeups.md) | 96 write-ups in 12 categories + 12 reference cheat sheets/lists, all links verified 2026-12-15 |
 | — | [Tools, docs and practice](docs/resources.md) | Official documentation, maintained tools, awesome lists and practice platforms |
 
@@ -229,11 +240,11 @@ Every entry has a takeaway sentence so you can pick the right one in seconds. Li
 python3 -m pip install -r requirements.txt
 python3 -m pip install -r requirements-angr.txt   # optional; Python 3.12 recommended
 
-# 28 end-to-end tests (2 angr tests are skipped when angr is not installed)
+# 31 end-to-end tests (2 angr tests are skipped when angr is not installed)
 python3 -m unittest discover -s tests -v
 ```
 
-- **30 end-to-end tests** cover every script: temporary C fixtures (argv/stdin checkers, Unicorn fixture, `LD_PRELOAD` target, hook library), synthetic APK with Flutter + Hermes artifacts, synthetic HBC headers, WebAssembly compiled with WABT, `.pyc` compiled with the running Python, crypto test vectors, RSA/LCG/MT19937 attacks, Z3 systems, graph/FSM/VM solvers, GDB batch helpers, and two real angr solves (argv and stdin) on Python 3.12 with angr 10.0.8.
+- **31 end-to-end tests** cover every script: temporary C fixtures (argv/stdin checkers, Unicorn fixture, `LD_PRELOAD` target, hook library, timing and metric side-channel oracles), synthetic APK with Flutter + Hermes artifacts, synthetic HBC headers, WebAssembly compiled with WABT, `.pyc` compiled with the running Python, crypto test vectors, RSA/LCG/MT19937 attacks, Z3 systems, graph/FSM/VM solvers, GDB batch helpers, and two real angr solves (argv and stdin) on Python 3.12 with angr 10.0.8.
 - **Tested environment:** Linux x86-64, Python 3.14 (base scripts) and Python 3.12 (angr), GCC 16, GDB 18, Unicorn 2.1.4, z3-solver 5.5.0.0, pyelftools 0.33, Capstone 5.0.9.
 - **Write-up links:** 108 URLs (96 write-ups + 12 references) checked with redirects on 2026-12-15; all returned HTTP 200 at check time.
 - **Tool versions and flags** in the guides reflect late 2026 documentation; where behavior is version-dependent (Frida 17 migration, Apktool 3, Blutter snapshot builds, HBC versions, Ghidra JDK requirements) the chapter states the caveat and the upstream source.
@@ -254,7 +265,7 @@ python3 -m unittest discover -s tests -v
 │   └── banner.svg                # README banner
 ├── docs/                         # the field manual (plain Markdown)
 │   ├── README.md                 # manual index
-│   ├── 00-start-here.md ... 14-automation.md
+│   ├── 00-start-here.md ... 15-side-channel-timing.md
 │   ├── writeups.md               # 96 verified write-ups
 │   └── resources.md              # tools, docs, practice
 ├── automation/                   # local rev-automation wrappers
@@ -267,10 +278,10 @@ python3 -m unittest discover -s tests -v
 │   ├── ghidra_scripts/           # Jython export script for Ghidra headless
 │   ├── lib/common.sh             # shared shell helpers
 │   └── config.example.env        # documented configuration defaults
-├── scripts/                      # 29 tested scripts
+├── scripts/                      # 33 tested scripts
 │   ├── README.md                 # script index + examples
 │   ├── revkit/                   # shared helpers
-│   ├── encoding/  crypto/  symbolic/  graph/  dynamic/  android/  runtimes/
+│   ├── encoding/  crypto/  symbolic/  graph/  dynamic/  sidechannel/  android/  runtimes/
 ├── templates/
 │   ├── challenge-log.md          # structured notes template
 │   ├── solve_template.py         # reproducible solve script scaffold

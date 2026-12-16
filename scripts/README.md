@@ -1,6 +1,6 @@
 # Scripts
 
-29 standalone, tested tools for CTF reverse engineering: 23 Python scripts, 4 Frida scripts, a GDB command file, and an `LD_PRELOAD` C hook. Most Python scripts use only the standard library; the few optional dependencies are listed below and degrade with a clear message when missing.
+33 standalone, tested tools for CTF reverse engineering: 27 Python scripts, 4 Frida scripts, a GDB command file, and an `LD_PRELOAD` C hook. Most Python scripts use only the standard library; the few optional dependencies are listed below and degrade with a clear message when missing.
 
 [Main README](../README.md) · [Manual index](../docs/README.md) · [Tests](../tests/test_scripts.py)
 
@@ -14,6 +14,7 @@ python3 scripts/flag_hunt.py ./challenge --xor
 python3 scripts/encoding/auto_decode.py --file message.txt
 python3 scripts/graph/fsm_crack.py spec.json
 python3 scripts/symbolic/z3_recipes.py
+python3 scripts/sidechannel/timing_oracle.py compare --cmd './challenge {input}' --a 'flag{a' --b 'flag{b' --samples 40
 ```
 
 Dependencies:
@@ -77,6 +78,15 @@ Python 3.10+ (tested on 3.12 and 3.14; the angr harness was tested with angr 10.
 | [`dynamic/hook_strcmp.c`](dynamic/hook_strcmp.c) | `LD_PRELOAD` logger for `strcmp`/`strncmp`/`memcmp`/`strstr` with safe escaping, limits, recursion guard; prints both operands and return value to stderr. | gcc / dynamic ELF target |
 | [`dynamic/unicorn_emulate.py`](dynamic/unicorn_emulate.py) | Emulate one x86-64 ELF function with Unicorn: symbol or vaddr, register args, mapped data, post-run dumps, return string, trace, memory fault/syscall diagnostics, JSON. | `unicorn`; `pyelftools` for `--symbol`; `capstone` for trace mnemonics |
 
+### `sidechannel/` — timing, instruction-count and side-channel oracle solvers
+
+| Script | What it does | Deps |
+|---|---|---|
+| [`sidechannel/timing_stats.py`](sidechannel/timing_stats.py) | Robust sample summaries (median, MAD, trimmed mean, quantiles), Welch t-test, tie-corrected Mann-Whitney U, Cohen's d, deterministic bootstrap CI; `describe`/`compare` CLI over sample files or stdin, `--json`. | stdlib |
+| [`sidechannel/timing_oracle.py`](sidechannel/timing_oracle.py) | Local timing harness: `measure` one input, interleaved `compare` A/B with significance tests, shuffled `rank` of candidates; `{input}`/`{hex}`/`{b64}` or `--stdin`, warmup, CPU pinning, timeout, JSON. | stdlib |
+| [`sidechannel/prefix_timing.py`](sidechannel/prefix_timing.py) | Automated byte-by-byte timing attack against early-exit prefix oracles: known prefix/suffix/length, charset/file, shuffled rounds, median/mean/trimmed/min scoring, slower/faster direction, runner-up margin and p-values, JSON. | stdlib |
+| [`sidechannel/metric_oracle.py`](sidechannel/metric_oracle.py) | Numeric side-channel oracle (instruction count via `perf stat`, VM step counter, any printed metric): regex extraction with comma handling, `measure`/`rank`/`recover`, stdout/stderr/both, JSON. | stdlib |
+
 ### `android/` — APK, Flutter, Hermes, Frida
 
 | Script | What it does | Deps |
@@ -101,6 +111,7 @@ Python 3.10+ (tested on 3.12 and 3.14; the angr harness was tested with angr 10.
 | File | Purpose |
 |---|---|
 | [`revkit/common.py`](revkit/common.py) | Shared flag regex/likely-prefix logic, English scoring, Hamming/XOR helpers, integer parsing, hexdump. |
+| [`sidechannel/common.py`](sidechannel/common.py) | Shared command-template substitution (`{input}`/`{hex}`/`{b64}`), timing/capture runner with signal-based timeout, metric regex parsing, charset/filler loading. |
 
 ## Common workflows
 
@@ -214,6 +225,41 @@ python3 scripts/runtimes/wasm_triage.py challenge.wasm
 python3 scripts/runtimes/pyc_inspect.py challenge.pyc --max-lines 0
 ```
 
+### Timing and side-channel attacks
+
+```bash
+# Compare two same-length candidates (interleaved, CPU-pinned, robust stats)
+python3 scripts/sidechannel/timing_oracle.py compare \
+    --cmd './challenge {input}' --a 'flag{a' --b 'flag{b' --samples 50 --pin-cpu 2
+
+# Inspect one input's timing distribution
+python3 scripts/sidechannel/timing_oracle.py measure \
+    --cmd './challenge {input}' --input 'flag{a' --samples 30 --warmup 2 --json
+
+# Rank candidate prefixes by timing (slowest first)
+printf 'a\nfl\nflag\n' > cands.txt
+python3 scripts/sidechannel/timing_oracle.py rank \
+    --cmd './challenge {input}' --candidates-file cands.txt --samples 20
+
+# Full byte-by-byte recovery of an early-exit comparison oracle
+python3 scripts/sidechannel/prefix_timing.py \
+    --cmd './challenge {input}' --length 32 --prefix 'flag{' --suffix '}' \
+    --charset 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_{}-' \
+    --samples 25 --method median --pin-cpu 2
+
+# Stats from saved sample files
+python3 scripts/sidechannel/timing_stats.py compare fast.txt slow.txt --json
+
+# Instruction-count oracle (movfuscation / VM step counter; perf CSV on stderr)
+python3 scripts/sidechannel/metric_oracle.py recover \
+    --cmd 'perf stat -x, -e instructions:u -- ./challenge {input}' \
+    --regex '^([0-9,]+),,instructions' \
+    --length 32 --prefix 'flag{' --suffix '}' \
+    --charset 'abcdefghijklmnopqrstuvwxyz0123456789_}'
+```
+
+See [Chapter 15: Side-channel and timing attacks](../docs/15-side-channel-timing.md) for the workflow, noise handling, cache/power/fault notes, and pitfalls.
+
 ## Templates
 
 | Template | Use |
@@ -232,7 +278,7 @@ python3 -m unittest discover -s tests -v
 python3 -m unittest -v tests.test_scripts.TestAngr
 ```
 
-The suite generates temporary C fixtures (argv/stdin checkers, emulation fixture, comparison test, preload hook) with `gcc` and checks every script end to end. No network access is required. Tests requiring `gcc`, `gdb`, `node`, `unicorn`, `z3` or `angr` skip cleanly when those are missing.
+The suite generates temporary C fixtures (argv/stdin checkers, emulation fixture, comparison test, preload hook, timing and metric oracles) with `gcc` and checks every script end to end. No network access is required. Tests requiring `gcc`, `gdb`, `node`, `unicorn`, `z3` or `angr` skip cleanly when those are missing.
 
 ## Conventions and safety
 
@@ -240,4 +286,5 @@ The suite generates temporary C fixtures (argv/stdin checkers, emulation fixture
 - Patches are dry-run by default and keep backups.
 - Extraction helpers guard against zip path traversal.
 - Bypass scripts are for authorized CTF/lab targets; read the scope note at the top of `frida_bypass.js`.
+- Timing/side-channel scripts are for CTF challenges, your own binaries, and authorized lab targets. Keep remote sample rates low and do not run timing attacks against shared infrastructure without permission.
 - Flag regex is `(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{1,24})\{([ -z|~]{1,200})\}` — no nested braces or control bytes; a "likely prefix" heuristic (contains `flag`/`ctf` or in the common-event list) reduces false positives in brute-force transforms.

@@ -144,7 +144,7 @@ for c in range(0x20, 0x7f):
     # classify output / instruction count / timing to recover the next byte
 ```
 
-Use `timeout=` in `subprocess.run` and rate-limit remote services; never hammer a shared service.
+Use `timeout=` in `subprocess.run` and rate-limit remote services; never hammer a shared service. For the full timed/instruction-count oracle toolkit, robust statistics and automated byte-by-byte recovery, see [Side-channel and timing attacks](15-side-channel-timing.md) and [`scripts/sidechannel/`](../scripts/README.md#sidechannel--timing-instruction-count-and-side-channel-oracle-solvers).
 
 ## 3. How the scripts in this repo are structured
 
@@ -183,4 +183,4 @@ See [templates/challenge-log.md](../templates/challenge-log.md) for a notes form
 
 ---
 
-[Manual index](README.md) · [Scripts index](../scripts/README.md) · [Tools and practice](resources.md)
+[Manual index](README.md) · Next: [Side-channel and timing attacks](15-side-channel-timing.md) · [Scripts index](../scripts/README.md) · [Tools and practice](resources.md)

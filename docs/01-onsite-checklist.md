@@ -109,6 +109,20 @@ frida -U -f com.example.app -l scripts/android/frida_java_trace.js
 frida-trace -U -f com.example.app -i 'Java_*'
 ```
 
+### Side channels
+
+```bash
+python3 scripts/sidechannel/timing_oracle.py compare \
+    --cmd './challenge {input}' --a 'flag{a' --b 'flag{b' --samples 50 --pin-cpu 2
+python3 scripts/sidechannel/prefix_timing.py \
+    --cmd './challenge {input}' --length 32 --prefix 'flag{' --suffix '}' \
+    --charset 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_{}-' --samples 25
+python3 scripts/sidechannel/metric_oracle.py recover \
+    --cmd 'perf stat -x, -e instructions:u -- ./challenge {input}' \
+    --regex '^([0-9,]+),,instructions' --length 32 --prefix 'flag{' --suffix '}'
+python3 scripts/sidechannel/timing_stats.py compare fast.txt slow.txt
+```
+
 ### Encodings and crypto
 
 ```bash
@@ -130,6 +144,7 @@ python3 scripts/crypto/rsa_attacks.py small-e --n ... --e 3 --c ...
 - [ ] `ltrace` / `strace` output shows a comparison or read?
 - [ ] `strcmp`/`memcmp` present? Try `hook_strcmp.so`.
 - [ ] Success/failure strings xrefs lead to one decision function. Read that function first.
+- [ ] Early-exit comparison, VM step counter or movfuscation? Confirm timing/instruction-count leak ([Side channels](15-side-channel-timing.md)).
 - [ ] If packed: `upx -t`, entropy, section names, first `write` syscall, dump memory.
 - [ ] If Go/Rust: recover names (`go version -m`, `.gopclntab`, `rustfilt`, GoReSym/redress).
 

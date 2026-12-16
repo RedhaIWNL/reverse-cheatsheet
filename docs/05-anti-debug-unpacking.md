@@ -136,7 +136,7 @@ Programs compiled to only `mov` instructions (movfuscation) defeat normal decomp
 - **symbolic/concolic execution** (angr/Triton, often very slow — try it on one byte at a time),
 - **differential tracing** of values in registers/memory with GDB or emulation.
 
-The Nightmare movfuscation write-up in [writeups](writeups.md) uses `perf stat -e instructions` plus early-exit prefix comparisons to recover the key byte by byte.
+The Nightmare movfuscation write-up in [writeups](writeups.md) uses `perf stat -e instructions` plus early-exit prefix comparisons to recover the key byte by byte. Automate that with [`metric_oracle.py`](../scripts/sidechannel/metric_oracle.py); the full workflow is in [Side-channel and timing attacks](15-side-channel-timing.md).
 
 ## 6. Packing and unpacking
 
