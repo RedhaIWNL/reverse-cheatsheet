@@ -1,6 +1,6 @@
 # Tools, docs and practice
 
-Official documentation, maintained tool repositories, cheat sheets and practice platforms. All links were checked on **2026-12-15**; tool versions move, so verify flags on the installed version when something behaves differently from an older write-up.
+Official documentation, maintained tool repositories, cheat sheets and practice platforms. All links were checked on **2026-12-15** (the new [community cheat sheets](cheat-sheets.md) directory was checked on **2026-12-16**); tool versions move, so verify flags on the installed version when something behaves differently from an older write-up.
 
 [Manual index](README.md) · [Scripts index](../scripts/README.md) · [Write-up library](writeups.md)
 
@@ -110,12 +110,16 @@ Official documentation, maintained tool repositories, cheat sheets and practice 
 
 ### Cheat sheets and lists
 
-- [awesome-reversing](https://github.com/tylerha97/awesome-reversing) — broad curated reversing papers/tools/courses/practice.
-- [awesome-ctf](https://github.com/apsdehal/awesome-ctf) — classic CTF tools and wargames index.
-- [awesome-malware-analysis](https://github.com/rshipp/awesome-malware-analysis) — unpacking/debugging/malware RE resources.
-- [awesome-reverse-engineering](https://github.com/morluto/awesome-reverse-engineering) — newer task-organized RE tool list (created Oct 2026; young project).
-- [CTF Wiki](https://ctf-wiki.org/) — broad CTF encyclopedia.
-- [Practical CTF](https://book.jorianwoltjer.com/) — applied handbook including RE and crypto.
+Full curated directory: [Community reverse-engineering cheat sheets and awesome lists](cheat-sheets.md) — GitHub awesome lists, CTF wikis, courses, tool-by-tool cheat sheets, Ghidra/Rust resources and more, with stars/update snapshots and links checked 2026-12-16.
+
+Quick picks:
+
+- [ReversingID/Awesome-Reversing](https://github.com/ReversingID/Awesome-Reversing) — domain-split curated list.
+- [tylerha97/awesome-reversing](https://github.com/tylerha97/awesome-reversing) — classic broad reversing list.
+- [morluto/awesome-reverse-engineering](https://github.com/morluto/awesome-reverse-engineering) — task-organized modern tool list.
+- [mohitmishra786/reversingBits](https://github.com/mohitmishra786/reversingBits) — tool-by-tool reverse-engineering cheat sheets.
+- [CTF Wiki](https://ctf-wiki.org/reverse/introduction/) — broad CTF encyclopedia and reversing reference.
+- [Practical CTF](https://book.jorianwoltjer.com/reverse-engineering) — applied handbook including RE and crypto.
 
 ### Practice platforms
 

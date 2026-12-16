@@ -8,7 +8,7 @@ A practical, offline-first reverse engineering playbook for CTF players. Everyth
 
 **16 chapters** · **33 standalone scripts** · **4 local automation commands** · **96 verified write-ups** · **12 reference lists** · **31 automated tests**
 
-[Start in 5 minutes](docs/00-start-here.md) · [On-site checklist](docs/01-onsite-checklist.md) · [Manual index](docs/README.md) · [Scripts](scripts/README.md) · [Automation lab](automation/README.md) · [Write-ups](docs/writeups.md) · [Tools & practice](docs/resources.md)
+[Start in 5 minutes](docs/00-start-here.md) · [On-site checklist](docs/01-onsite-checklist.md) · [Manual index](docs/README.md) · [Scripts](scripts/README.md) · [Automation lab](automation/README.md) · [Write-ups](docs/writeups.md) · [Tools & practice](docs/resources.md) · [Community cheat sheets](docs/cheat-sheets.md)
 
 ---
 
@@ -45,6 +45,7 @@ Most reverse engineering cheat sheets are either a list of tool names or a pile 
 | .NET, `.pyc`/PyInstaller, JAR, Wasm, Lua, Unity, Godot, PE, Mach-O | [13 · Other runtimes](docs/13-other-runtimes.md) |
 | A need to automate with Python, Unicorn, r2pipe or Ghidra | [14 · Automation and libraries](docs/14-automation.md) |
 | A specific trick you saw in a write-up | [Write-up library](docs/writeups.md) (Ctrl+F by technique) |
+| Other people's cheat sheets, awesome lists, wikis and courses | [Community cheat sheets](docs/cheat-sheets.md) |
 
 The full table of contents with one-line summaries is in [docs/README.md](docs/README.md).
 
@@ -188,6 +189,8 @@ The [`automation/`](automation/README.md) folder contains optional machine wrapp
 
 Why a rootable AVD instead of Genymotion: Play Store AVDs cannot use `adb root` or a writable system CA store, and Genymotion on this machine has no deployed/licensed device. `android-lab setup-avd` downloads the `google_apis` API 33 x86_64 image and creates `rev-root`; Genymotion is left untouched. See [automation/README.md](automation/README.md) for the full workflow, network diagram, notes, and troubleshooting.
 
+The same folder documents the local **Rust Ghidra setup**: ReOxide 0.8.0 (`rust-language` pseudo-Rust decompiler output, enabled as a user service), the installed GhidRust extension, and `RustCrateStrings.py` for crate dependency strings. See [Rust decompilation in Ghidra](automation/README.md#rust-decompilation-in-ghidra-installed-on-this-machine).
+
 ---
 
 ## What the chapters cover
@@ -267,7 +270,8 @@ python3 -m unittest discover -s tests -v
 │   ├── README.md                 # manual index
 │   ├── 00-start-here.md ... 15-side-channel-timing.md
 │   ├── writeups.md               # 96 verified write-ups
-│   └── resources.md              # tools, docs, practice
+│   ├── resources.md              # tools, docs, practice
+│   └── cheat-sheets.md           # other people's RE cheat sheets and awesome lists
 ├── automation/                   # local rev-automation wrappers
 │   ├── README.md                 # setup, workflow, troubleshooting
 │   ├── install.sh                # symlink wrappers + create config
@@ -275,7 +279,7 @@ python3 -m unittest discover -s tests -v
 │   ├── ghidra-decompile          # headless decompile/functions/strings export
 │   ├── gdb-rev                   # pwndbg + TUI GDB wrapper
 │   ├── android-lab               # rootable AVD + Burp + system CA + proxy + Frida
-│   ├── ghidra_scripts/           # Jython export script for Ghidra headless
+│   ├── ghidra_scripts/           # Jython Ghidra scripts (artifact export, Rust crate strings)
 │   ├── lib/common.sh             # shared shell helpers
 │   └── config.example.env        # documented configuration defaults
 ├── scripts/                      # 33 tested scripts

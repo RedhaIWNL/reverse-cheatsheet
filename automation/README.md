@@ -30,10 +30,15 @@ Installed commands are symlinks to this repo, so `git pull` updates them. Config
 ~/rev-work/burp/                        # Burp project file
 ~/.local/state/rev-automation/android/  # logs, Burp CA certs, PID/port files
 ~/.local/state/rev-automation/frida/    # cached frida-server binaries
-~/.local/share/rev-automation/frida-venv/  # frida-tools Python venv
+~/.local/share/rev-automation/frida-venv/   # frida-tools Python venv
+~/.local/share/rev-automation/reoxide-venv/ # ReOxide Ghidra decompiler plugin venv
+~/.config/reoxide/reoxide.toml          # ReOxide config (Ghidra root + data dir)
+~/.local/share/reoxide/                 # ReOxide plugins/data
+~/.config/systemd/user/reoxided.service # ReOxide daemon auto-start unit
+~/ghidra_scripts/RustCrateStrings.py    # Rust crate dependency string extractor script
 ```
 
-To uninstall, remove the four symlinks from `~/.local/bin` and delete the config/state/work directories you no longer need. Nothing outside those paths is modified.
+To uninstall, remove the four wrapper symlinks from `~/.local/bin`, the two ReOxide symlinks (`reoxide`, `reoxided`) if you do not want the Rust decompiler integration, and delete the config/state/work directories you no longer need. To restore the stock Ghidra decompiler, see the unlink steps in [Rust decompilation in Ghidra](#rust-decompilation-in-ghidra-installed-on-this-machine). Nothing outside those paths is modified.
 
 If `~/.local/bin` is not on your `PATH`, add it to `~/.bashrc`:
 
@@ -112,6 +117,37 @@ Notes and pitfalls:
 - **Where projects go:** all projects live under `GHIDRA_PROJECTS_DIR`; `--fresh` only deletes the single matching hash directory after checking the path stays inside that folder.
 - **Ghidra memory:** `GHIDRA_MAXMEM` defaults to `4G` in the config; lower it if your machine is under memory pressure (`MAXMEM=2G` is enough for small CTF binaries).
 - **Decompiler script API:** `ExportRevArtifacts.py` opens `DecompInterface`, gives each function 60 seconds, writes failures as comments instead of stopping, and lists defined string data.
+
+### Rust decompilation in Ghidra (installed on this machine)
+
+Ghidra 11.4.2 already includes native Rust demangling and Rust string analysis (`Demangler Rust`, `Rust String Analyzer`). On top of that, the following Rust-focused tooling is installed and configured locally (verified 2026-12-16):
+
+1. **ReOxide 0.8.0** — Ghidra decompiler plugin framework with a `rust-language` output plugin that prints pseudo-Rust.
+   - Install: `~/.local/share/rev-automation/reoxide-venv`; CLI symlinks `~/.local/bin/reoxide` and `~/.local/bin/reoxided`; config `~/.config/reoxide/reoxide.toml`; data/plugins `~/.local/share/reoxide/`.
+   - Daemon: user systemd service `reoxided.service` (enabled; Restart=on-failure) listening on `/tmp/reoxide.sock`.
+   - Ghidra hook: `reoxide link-ghidra` replaced `Ghidra/Features/Decompiler/os/linux_x86_64/decompile` with a symlink to ReOxide; stock binary is backed up as `decompile.orig` beside it.
+   - Default output language is normal C. To get pseudo-Rust output in Ghidra's decompiler window:
+
+     ```bash
+     reoxide force-output-language rust-language   # switch to pseudo-Rust
+     reoxide force-output-language                 # reset to default C language
+     ```
+
+     Refresh/re-open the decompiler window after switching. `reoxide list-languages` shows `c-language`, `java-language`, `mir-language` and `rust-language`.
+   - Tested headless against Ghidra 11.4.2: default C output and `rust-language` output both decompile `main` correctly, and decompilation still works after `systemctl --user restart reoxided`.
+   - If Ghidra says `Unable to initialize decompiler interface; the pipe has ended`, check the daemon first:
+
+     ```bash
+     systemctl --user status reoxided
+     systemctl --user restart reoxided
+     ```
+
+   - To remove ReOxide and restore stock Ghidra: set `enabled = false` under `[[ghidra-install]]` in `~/.config/reoxide/reoxide.toml`, run `reoxide link-ghidra` (it restores `decompile.orig`), then `systemctl --user disable --now reoxided.service`. Upstream: [codeberg.org/ReOxide/reoxide](https://codeberg.org/ReOxide/reoxide) · [reoxide.eu](https://reoxide.eu/).
+2. **GhidRust** — Ghidra extension already present in `~/.config/ghidra/ghidra_11.4.2_PUBLIC/Extensions/GhidRust` (zip also in `Extensions/Ghidra/`), built for Ghidra 11.4.2, and its plugin `ghidrust.decompiler.RustDecPlugin` is included in the CodeBrowser tool's `Developer` package. It adds the `GhidRust` menu (`Open decompiler`, `Check if Rust binary`) and the `Detect Rust libstd functions` analyzer. Upstream development is paused and the bundled FIDB targets Rust 1.58.1, so treat its C-to-Rust panel as experimental; ReOxide's `rust-language` is the smoother pseudo-Rust view. Upstream: [DMaroo/GhidRust](https://github.com/DMaroo/GhidRust).
+3. **Rust crate dependency strings** — [`ghidra_scripts/RustCrateStrings.py`](ghidra_scripts/RustCrateStrings.py) is installed as `~/ghidra_scripts/RustCrateStrings.py`. It scans initialized non-executable memory blocks for `.cargo/registry/src/.../<crate>-<version>/` paths and prints sorted unique `crate-version` pairs. Run it from Ghidra's Script Manager or headless with `-postScript RustCrateStrings.py` (no analysis needed). It replaces the upstream `RustDependencyStrings.py`, which fails on Ghidra 11.4.2 because `MemoryBlock.getPermissions()` was removed; the fixed script uses `isExecute()`. Tested against synthetic Cargo paths and the Rust fixture. Upstream idea: [BinaryDefense/GhidraRustDependenciesExtractor](https://github.com/BinaryDefense/GhidraRustDependenciesExtractor).
+4. **Not installed: Kuna** — [Noelo-Lab/kuna](https://github.com/Noelo-Lab/kuna) is an actively developed Rust decompiler with a Ghidra GUI extension, but its released extension currently targets Ghidra 12.1.2. Keep it in mind after upgrading Ghidra; do not install the 12.x zip into 11.4.2.
+
+Related lists of Ghidra extensions and community cheat sheets are in [docs/cheat-sheets.md](../docs/cheat-sheets.md#4-ghidra-rust-and-decompiler-resources). Backup the stock `decompile` and test changes on a throwaway project before replacing Ghidra internals.
 
 ---
 
@@ -379,6 +415,7 @@ Environment variables override the config file per command, e.g. `ANDROID_HEADLE
 |---|---|
 | `ghidra-auto`: `analyzeHeadless not found` | Set `GHIDRA_HOME` in the config to the folder containing `ghidraRun` and `support/analyzeHeadless`. |
 | Ghidra project opens but no CodeBrowser | Double-click the imported program in the project manager; analysis is already complete. |
+| Ghidra decompiler: `Unable to initialize decompiler interface; the pipe has ended` | ReOxide daemon is not answering. Run `systemctl --user status reoxided`, then `systemctl --user restart reoxided` and retry. |
 | `gdb-rev`: no pwndbg commands | Check `~/.gdbinit` sources `/usr/share/pwndbg/gdbinit.py`; the wrapper re-sources it if present. Use `--plain` only when you explicitly want no pwndbg. |
 | `android-lab up`: AVD not found | Run `android-lab setup-avd`. Check `ANDROID_AVD_HOME` matches where `avdmanager` created it. |
 | `setup-avd` download is very slow | The image zip is `https://dl.google.com/android/repository/sys-img/google_apis/x86_64-33_r17.zip` (~1.7 GB). Alternative: download it by any means, extract its `x86_64/` folder into `$ANDROID_SDK_ROOT/system-images/android-33/google_apis/`, then run `android-lab setup-avd` — it detects the installed files and only creates/configures the AVD. |
@@ -390,7 +427,7 @@ Environment variables override the config file per command, e.g. `ANDROID_HEADLE
 | `frida-ps -U` fails | Check `android-lab frida status`, device root, `/data/local/tmp/frida-server.log`, and that only one device is connected (or use the venv's frida with `-D emulator-5554` plus `-U` as needed). |
 | Low memory / heavy swap | Close Chrome tabs or other RAM users; lower `ANDROID_RAM_MB` to 1536 for headless runs; avoid running Ghidra and the emulator simultaneously. |
 
-## Verified on this machine (2026-12-15)
+## Verified on this machine (2026-12-15 / 2026-12-16)
 
 - `ghidra-auto`: imported `/tmp/opencode/emu_fixture` headlessly into `~/rev-work/ghidra/emu_fixture_<sha12>/`, exported `decompiled.c` (175 lines), `functions.txt` (14 functions), `strings.txt`, then opened the `.gpr` in the Ghidra GUI (Ghidra 11.4.2, JDK 27). `--list`, `--open --dry-run`, reuse and `--fresh` were exercised.
 - `gdb-rev`: pwndbg loaded 200 commands; batch `--stop main`/`--stop entry`, `--plain`, inferior args, helpers `rev-stack`/`rev-dump`, and interactive TUI via a pseudo-terminal were exercised. GDB 18.1, pwndbg at `/usr/share/pwndbg`.
@@ -399,5 +436,6 @@ Environment variables override the config file per command, e.g. `ANDROID_HEADLE
 - `android-lab burp` + `burp-ca` + `cert` + `proxy`: Burp Suite Community 2026.4.3 started with the listener on `127.0.0.1:8080`, CA exported (PortSwigger CA, DER+PEM), installed as `/system/etc/security/cacerts/9a5ba575.0`, survived reboot and a cold emulator restart; `adb reverse` + `http_proxy=127.0.0.1:8080` verified with a device-side TCP connect test. HTTP through Burp returned `Example Domain`.
 - `android-lab frida`: frida-tools 17.32.0 installed in the local venv, matching `frida-server-17.32.0-android-x86_64` downloaded/cached, pushed and started as root; `frida-ps -U` listed 123 processes. Retry loop added for the couple of seconds frida-server needs after start.
 - `android-lab install`: a minimal signed APK (`com.example.hello`) installed via incremental install and launched via `monkey`; uninstalled after the test.
+- **Rust Ghidra setup (2026-12-16):** ReOxide 0.8.0 installed in a local venv, configured for `~/Downloads/ghidra_11.4.2_PUBLIC`, daemon enabled as `reoxided.service`; Ghidra `decompile` linked to ReOxide with stock backup `decompile.orig`; headless decompilation verified in default C and forced `rust-language` output, then reset to default, and again after a `systemctl --user restart reoxided`. `RustCrateStrings.py` installed in `~/ghidra_scripts` and tested headless (found `serde-1.0.200` and `tokio-1.38.0` in a fixture, `serde-1.0.200` in the Rust fixture). GhidRust plugin confirmed installed/enabled in the CodeBrowser tool config; native Ghidra Rust analyzer ran during headless analysis. Kuna extension left uninstalled because it requires Ghidra 12.1.2.
 
 Burp Suite Community 2026.4.3 is left running (PID tracked in `~/.local/state/rev-automation/android/burp.pid`); the emulator was stopped after verification to free RAM. Start it any time with `android-lab up` and re-enable the proxy tunnel with `android-lab proxy on` (the system CA persists).

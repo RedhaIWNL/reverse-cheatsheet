@@ -29,3 +29,6 @@ site/
 
 # GDB history created when gdb runs from the repo root
 .gdb_history
+
+# ReOxide client/plugin log created in the working directory
+reoxide.log
