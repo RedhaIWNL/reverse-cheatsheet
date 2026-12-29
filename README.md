@@ -303,3 +303,14 @@ Issues and pull requests are welcome: broken links, tool-version updates, new te
 ## License
 
 [MIT](LICENSE) © 2026 Redha ([RedhaIWNL](https://github.com/RedhaIWNL)).
+
+
+
+cd ~/Projects/clinker-vision-
+curl -s http://127.0.0.1:8080/api/v1/status | python3 -m json.tool | grep -E \
+'"camera_id"|"status"|"detail"|"ready"|"loop_locked"|frames_total|stream_columns_total|stream_frames_per_second|stream_repeated_share|identity_pieces_total|identity_locks_total|identity_anchors_total|identity_passes_total'
+
+docker compose logs --tail=120 model pipeline | grep -E "lane starting|outside operating window|state restored|starting fresh history|sequence restart|bundle loaded|CAMERA STREAM"
+Also check the clock settings:
+grep -n timezone config/config.yaml
+date
